@@ -159,13 +159,26 @@ test('empty draft excludes whitespace, command chips, queued input, references a
 
 test('Tab respects indentation, IME, key repeats and existing keyboard owners', () => {
   const tab = { key: 'Tab' }
-  assert.equal(suggestionGesture(tab, false), 'accept')
-  assert.equal(suggestionGesture(tab, true), undefined)
-  assert.equal(suggestionGesture({ key: 'ArrowRight', altKey: true }, true), 'accept')
-  assert.equal(suggestionGesture({ key: 'Escape' }, true), 'dismiss')
+  assert.equal(suggestionGesture(tab), 'accept')
   for (const patch of [{ isComposing: true }, { keyCode: 229 }, { defaultPrevented: true },
     { shiftKey: true }, { repeat: true }, { metaKey: true }, { key: 'Enter' }]) {
-    assert.equal(suggestionGesture({ ...tab, ...patch }, false), undefined)
+    assert.equal(suggestionGesture({ ...tab, ...patch }), undefined)
+  }
+})
+
+test('only the configured shortcut matches, Esc remains available with button-only acceptance', () => {
+  const events = { Tab: { key: 'Tab' }, ArrowRight: { key: 'ArrowRight' },
+    'Alt+ArrowRight': { key: 'ArrowRight', altKey: true } }
+  for (const binding of [...Object.keys(events), 'none']) {
+    for (const [name, event] of Object.entries(events)) {
+      assert.equal(suggestionGesture(event, binding), name === binding ? 'accept' : undefined)
+      for (const guard of ['ctrlKey', 'metaKey', 'shiftKey', 'repeat', 'isComposing', 'defaultPrevented']) {
+        assert.equal(suggestionGesture({ ...event, [guard]: true }, binding), undefined)
+      }
+    }
+    assert.equal(suggestionGesture({ key: 'Escape' }, binding), 'dismiss')
+    assert.equal(suggestionGesture({ key: 'Tab', altKey: true }, binding), undefined)
+    assert.equal(suggestionGesture({ key: 'Enter' }, binding), undefined)
   }
 })
 

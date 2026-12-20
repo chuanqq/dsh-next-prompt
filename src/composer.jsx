@@ -1,4 +1,5 @@
-import React, { useLayoutEffect, useRef, useState } from 'react'
+import React, { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { acceptKeyLabel } from './config.js'
 import { createController, emptyDraft, suggestionGesture } from './composer-controller.js'
 import styles from './composer.css'
 
@@ -134,7 +135,7 @@ function attach({ card, api, sessionId, inputActions, cache, latest, display, se
   }, options)
   card.addEventListener('compositionend', () => { composing = false; queueMicrotask(sync) }, options)
   card.addEventListener('keydown', event => {
-    const gesture = suggestionGesture(event, codinput)
+    const gesture = suggestionGesture(event, api.getSettings()?.acceptKey)
     if (!gesture || !fromEditor(event)) return
     if (gesture === 'accept' && !codinput && !card.querySelector('[data-cqq-dnp-placeholder]')) return
     if (controller.act(gesture)) {
@@ -143,7 +144,7 @@ function attach({ card, api, sessionId, inputActions, cache, latest, display, se
     }
   }, options)
   document.addEventListener('visibilitychange', sync, options)
-  const unsubscribe = api.subscribe(controller.settingsChanged)
+  const unsubscribe = api.subscribePrediction(controller.settingsChanged)
   refresh()
   return {
     sync,
@@ -164,6 +165,7 @@ function Composer({ ctx, api, cache, sessionId, useSession, useProjection, useIn
   const latest = useRef(null)
   const [offer, display] = useState(null)
   const [generating, setGenerating] = useState(false)
+  const shortcut = acceptKeyLabel(useSyncExternalStore(api.subscribe, api.getSettings)?.acceptKey)
   const session = useSession(identity)
   const input = useInput(identity)
   const turn = useProjection('turnOutline', lastTurn)
@@ -199,7 +201,7 @@ function Composer({ ctx, api, cache, sessionId, useSession, useProjection, useIn
       <button type="button" className="cqq-dnp-accept" title={offer.text}
         aria-label={label + ' · ' + offer.text}
         onMouseDown={event => event.preventDefault()} onClick={() => engine.current?.accept()}>
-        {label}<kbd>{offer.codinput ? 'Alt + →' : 'Tab'}</kbd>
+        {label}{shortcut && <kbd>{shortcut}</kbd>}
       </button>
     </>}
   </>
@@ -211,7 +213,7 @@ export function registerComposer(ctx, api) {
     zh: { accept: '采纳', generating: '正在生成提示词…' },
     en: { accept: 'Accept', generating: 'Generating suggestion…' },
   }), 'chuanqq-dsh-next-prompt: composer labels')
-  ctx.effect(() => api.subscribe(() => cache.clear()), 'chuanqq-dsh-next-prompt: expire cached suggestions')
+  ctx.effect(() => api.subscribePrediction(() => cache.clear()), 'chuanqq-dsh-next-prompt: expire cached suggestions')
   function Entry(props) {
     if (!props.sessionId || !props.useSession || !props.useInput || !props.useProjection) return null
     return <Composer key={props.sessionId} {...props} api={api} ctx={ctx} cache={cache} />

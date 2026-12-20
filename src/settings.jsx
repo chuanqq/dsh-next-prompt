@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useSyncExternalStore } from 'react'
-import { LIMITS } from './config.js'
+import { ACCEPT_KEYS, acceptKeyLabel, LIMITS } from './config.js'
 import { capabilities, chooseRoute, routeId, validNumber } from './settings-model.js'
 import css from './settings.css'
 
@@ -7,6 +7,8 @@ const PACKAGE = '@chuanqq/dsh-next-prompt'
 const NS = PACKAGE + '.settings'
 const zh = {
   title: '下一句预测', enabled: '启用下一句预测',
+  acceptKey: '采纳快捷键', clickOnly: '仅点击采纳', right: '右方向键 →',
+  shortcutHint: '仅在输入框有可采纳的灰字时生效。Esc 忽略建议。',
   intro: '每轮最多额外请求一次模型，可能产生费用。采纳只会填入草稿。',
   model: '预测模型', follow: '跟随当前会话', refresh: '刷新模型和用量',
   routeHint: '仅向所选模型发送当前会话的近期对话片段。建议选择快速、低价的模型。',
@@ -36,6 +38,8 @@ const zh = {
 }
 const en = {
   title: 'Next prompt', enabled: 'Suggest my next prompt',
+  acceptKey: 'Accept shortcut', clickOnly: 'Button only', right: 'Right arrow →',
+  shortcutHint: 'Active only when a suggestion is visible. Esc dismisses it.',
   intro: 'Up to one extra model request per turn. Charges may apply. Accepting only fills the draft.',
   model: 'Prediction model', follow: 'Use the current session model', refresh: 'Refresh models and usage',
   routeHint: 'Only recent excerpts from this conversation go to the selected model. Choose a fast, low-cost model.',
@@ -164,6 +168,16 @@ function Settings({ t, api, view }) {
         <section className="cqq-dnp-group">
           <Toggle name="enabled" text={t('enabled')} checked={draft.enabled} onChange={enabled => edit({ enabled })} />
           <p>{t('intro')}</p>
+          <label className="cqq-dnp-line">
+            <span>{t('acceptKey')}</span>
+            <select name="acceptKey" aria-label={t('acceptKey')} value={draft.acceptKey}
+              onChange={event => edit({ acceptKey: event.target.value })}>
+              {ACCEPT_KEYS.map(key => <option key={key} value={key}>
+                {key === 'none' ? t('clickOnly') : key === 'ArrowRight' ? t('right') : acceptKeyLabel(key)}
+              </option>)}
+            </select>
+          </label>
+          <p>{t('shortcutHint')}</p>
         </section>
         <section className="cqq-dnp-group">
           <div className="cqq-dnp-line">

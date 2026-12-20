@@ -1,3 +1,5 @@
+import { DEFAULTS } from './config.js'
+
 // The browser only knows whether it is worth asking. The host independently
 // checks the turn outcome, session identity and request budget.
 export function emptyDraft(input) {
@@ -5,12 +7,12 @@ export function emptyDraft(input) {
     !input.attachmentIds?.length && !input.occurrences?.length && !input.queue?.length
 }
 
-export function suggestionGesture(event, codinput) {
+export function suggestionGesture(event, acceptKey = DEFAULTS.acceptKey) {
   if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229 ||
       event.ctrlKey || event.metaKey || event.shiftKey) return
   if (!event.altKey && event.key === 'Escape') return 'dismiss'
-  // CodeMirror already uses Tab for indentation.
-  if (codinput ? event.altKey && event.key === 'ArrowRight' : !event.altKey && event.key === 'Tab') return 'accept'
+  if (event.key === 'Tab' && !event.altKey && acceptKey === 'Tab') return 'accept'
+  if (event.key === 'ArrowRight' && acceptKey === (event.altKey ? 'Alt+ArrowRight' : 'ArrowRight')) return 'accept'
 }
 
 export function createController({ api, sessionId, cache, read, display, inputActions, setGenerating = () => {} }) {

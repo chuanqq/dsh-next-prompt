@@ -1,4 +1,4 @@
-import { API_PATH } from './config.js'
+import { API_PATH, predictionSettingsChanged } from './config.js'
 import { registerComposer } from './composer.jsx'
 import { registerSettings } from './settings.jsx'
 
@@ -22,8 +22,9 @@ export function apply(ctx) {
   let revision = 0
   const update = value => {
     if (settings && value && Object.keys(value).every(key => value[key] === settings[key])) return
+    const reset = predictionSettingsChanged(settings, value)
     settings = value
-    for (const listener of listeners) listener()
+    for (const listener of listeners) listener(reset)
   }
   const lifecycle = new AbortController()
   const read = async () => {
@@ -42,6 +43,9 @@ export function apply(ctx) {
     subscribe(listener) {
       listeners.add(listener)
       return () => listeners.delete(listener)
+    },
+    subscribePrediction(listener) {
+      return api.subscribe(reset => { if (reset) listener() })
     },
     async load() {
       const current = ++revision

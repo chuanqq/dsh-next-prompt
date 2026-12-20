@@ -38,6 +38,7 @@ module.exports = __toCommonJS(client_exports);
 // src/config.js
 var DEFAULTS = Object.freeze({
   enabled: true,
+  acceptKey: "Tab",
   provider: "",
   model: "",
   thinking: false,
@@ -49,6 +50,15 @@ var DEFAULTS = Object.freeze({
   delayMs: 350,
   timeoutMs: 8e3
 });
+var ACCEPT_KEYS = Object.freeze(["Tab", "ArrowRight", "Alt+ArrowRight", "none"]);
+function acceptKeyLabel(key) {
+  if (key === "ArrowRight") return "→";
+  if (key === "Alt+ArrowRight") return "Alt + →";
+  return key === "none" ? "" : "Tab";
+}
+function predictionSettingsChanged(previous, next) {
+  return !previous || !next || Object.keys(DEFAULTS).some((key) => key !== "acceptKey" && previous[key] !== next[key]);
+}
 var LIMITS = Object.freeze({
   contextBudget: [256, 8192],
   maxOutputTokens: [16, 2048],
@@ -65,10 +75,11 @@ var import_react = __toESM(require("react"), 1);
 function emptyDraft(input) {
   return input?.phase === "plain" && input.draft === "" && !input.claim && !input.attachmentIds?.length && !input.occurrences?.length && !input.queue?.length;
 }
-function suggestionGesture(event, codinput) {
+function suggestionGesture(event, acceptKey = DEFAULTS.acceptKey) {
   if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229 || event.ctrlKey || event.metaKey || event.shiftKey) return;
   if (!event.altKey && event.key === "Escape") return "dismiss";
-  if (codinput ? event.altKey && event.key === "ArrowRight" : !event.altKey && event.key === "Tab") return "accept";
+  if (event.key === "Tab" && !event.altKey && acceptKey === "Tab") return "accept";
+  if (event.key === "ArrowRight" && acceptKey === (event.altKey ? "Alt+ArrowRight" : "ArrowRight")) return "accept";
 }
 function createController({ api, sessionId, cache, read, display, inputActions, setGenerating = () => {
 } }) {
@@ -364,7 +375,7 @@ function attach({ card, api, sessionId, inputActions, cache, latest, display, se
     queueMicrotask(sync);
   }, options);
   card.addEventListener("keydown", (event) => {
-    const gesture = suggestionGesture(event, codinput);
+    const gesture = suggestionGesture(event, api.getSettings()?.acceptKey);
     if (!gesture || !fromEditor(event)) return;
     if (gesture === "accept" && !codinput && !card.querySelector("[data-cqq-dnp-placeholder]")) return;
     if (controller.act(gesture)) {
@@ -373,7 +384,7 @@ function attach({ card, api, sessionId, inputActions, cache, latest, display, se
     }
   }, options);
   document.addEventListener("visibilitychange", sync, options);
-  const unsubscribe = api.subscribe(controller.settingsChanged);
+  const unsubscribe = api.subscribePrediction(controller.settingsChanged);
   refresh();
   return {
     sync,
@@ -393,6 +404,7 @@ function Composer({ ctx, api, cache, sessionId, useSession, useProjection, useIn
   const latest = (0, import_react.useRef)(null);
   const [offer, display] = (0, import_react.useState)(null);
   const [generating, setGenerating] = (0, import_react.useState)(false);
+  const shortcut = acceptKeyLabel((0, import_react.useSyncExternalStore)(api.subscribe, api.getSettings)?.acceptKey);
   const session = useSession(identity);
   const input = useInput(identity);
   const turn = useProjection("turnOutline", lastTurn);
@@ -431,7 +443,7 @@ function Composer({ ctx, api, cache, sessionId, useSession, useProjection, useIn
       onClick: () => engine.current?.accept()
     },
     label,
-    /* @__PURE__ */ import_react.default.createElement("kbd", null, offer.codinput ? "Alt + →" : "Tab")
+    shortcut && /* @__PURE__ */ import_react.default.createElement("kbd", null, shortcut)
   )));
 }
 function registerComposer(ctx, api) {
@@ -440,7 +452,7 @@ function registerComposer(ctx, api) {
     zh: { accept: "采纳", generating: "正在生成提示词…" },
     en: { accept: "Accept", generating: "Generating suggestion…" }
   }), "chuanqq-dsh-next-prompt: composer labels");
-  ctx.effect(() => api.subscribe(() => cache.clear()), "chuanqq-dsh-next-prompt: expire cached suggestions");
+  ctx.effect(() => api.subscribePrediction(() => cache.clear()), "chuanqq-dsh-next-prompt: expire cached suggestions");
   function Entry(props) {
     if (!props.sessionId || !props.useSession || !props.useInput || !props.useProjection) return null;
     return /* @__PURE__ */ import_react.default.createElement(Composer, { key: props.sessionId, ...props, api, ctx, cache });
@@ -655,6 +667,10 @@ var NS = PACKAGE + ".settings";
 var zh = {
   title: "下一句预测",
   enabled: "启用下一句预测",
+  acceptKey: "采纳快捷键",
+  clickOnly: "仅点击采纳",
+  right: "右方向键 →",
+  shortcutHint: "仅在输入框有可采纳的灰字时生效。Esc 忽略建议。",
   intro: "每轮最多额外请求一次模型，可能产生费用。采纳只会填入草稿。",
   model: "预测模型",
   follow: "跟随当前会话",
@@ -716,6 +732,10 @@ var zh = {
 var en = {
   title: "Next prompt",
   enabled: "Suggest my next prompt",
+  acceptKey: "Accept shortcut",
+  clickOnly: "Button only",
+  right: "Right arrow →",
+  shortcutHint: "Active only when a suggestion is visible. Esc dismisses it.",
   intro: "Up to one extra model request per turn. Charges may apply. Accepting only fills the draft.",
   model: "Prediction model",
   follow: "Use the current session model",
@@ -864,7 +884,16 @@ function Settings({ t, api, view }) {
     }
   }
   const numberProps = { t, draft, edit };
-  return /* @__PURE__ */ import_react2.default.createElement("form", { className: "cqq-dnp-settings", "aria-label": t("title"), onSubmit: save, noValidate: true }, /* @__PURE__ */ import_react2.default.createElement("style", null, settings_default), view !== "page" && /* @__PURE__ */ import_react2.default.createElement("h2", null, t("title")), /* @__PURE__ */ import_react2.default.createElement("fieldset", { disabled: busy }, /* @__PURE__ */ import_react2.default.createElement("section", { className: "cqq-dnp-group" }, /* @__PURE__ */ import_react2.default.createElement(Toggle, { name: "enabled", text: t("enabled"), checked: draft.enabled, onChange: (enabled) => edit({ enabled }) }), /* @__PURE__ */ import_react2.default.createElement("p", null, t("intro"))), /* @__PURE__ */ import_react2.default.createElement("section", { className: "cqq-dnp-group" }, /* @__PURE__ */ import_react2.default.createElement("div", { className: "cqq-dnp-line" }, /* @__PURE__ */ import_react2.default.createElement("span", null, t("model")), /* @__PURE__ */ import_react2.default.createElement("button", { className: "cqq-dnp-refresh", type: "button", onClick: reload }, t("refresh"))), /* @__PURE__ */ import_react2.default.createElement(
+  return /* @__PURE__ */ import_react2.default.createElement("form", { className: "cqq-dnp-settings", "aria-label": t("title"), onSubmit: save, noValidate: true }, /* @__PURE__ */ import_react2.default.createElement("style", null, settings_default), view !== "page" && /* @__PURE__ */ import_react2.default.createElement("h2", null, t("title")), /* @__PURE__ */ import_react2.default.createElement("fieldset", { disabled: busy }, /* @__PURE__ */ import_react2.default.createElement("section", { className: "cqq-dnp-group" }, /* @__PURE__ */ import_react2.default.createElement(Toggle, { name: "enabled", text: t("enabled"), checked: draft.enabled, onChange: (enabled) => edit({ enabled }) }), /* @__PURE__ */ import_react2.default.createElement("p", null, t("intro")), /* @__PURE__ */ import_react2.default.createElement("label", { className: "cqq-dnp-line" }, /* @__PURE__ */ import_react2.default.createElement("span", null, t("acceptKey")), /* @__PURE__ */ import_react2.default.createElement(
+    "select",
+    {
+      name: "acceptKey",
+      "aria-label": t("acceptKey"),
+      value: draft.acceptKey,
+      onChange: (event) => edit({ acceptKey: event.target.value })
+    },
+    ACCEPT_KEYS.map((key) => /* @__PURE__ */ import_react2.default.createElement("option", { key, value: key }, key === "none" ? t("clickOnly") : key === "ArrowRight" ? t("right") : acceptKeyLabel(key)))
+  )), /* @__PURE__ */ import_react2.default.createElement("p", null, t("shortcutHint"))), /* @__PURE__ */ import_react2.default.createElement("section", { className: "cqq-dnp-group" }, /* @__PURE__ */ import_react2.default.createElement("div", { className: "cqq-dnp-line" }, /* @__PURE__ */ import_react2.default.createElement("span", null, t("model")), /* @__PURE__ */ import_react2.default.createElement("button", { className: "cqq-dnp-refresh", type: "button", onClick: reload }, t("refresh"))), /* @__PURE__ */ import_react2.default.createElement(
     "select",
     {
       name: "model",
@@ -926,8 +955,9 @@ function apply(ctx) {
   let revision = 0;
   const update = (value) => {
     if (settings && value && Object.keys(value).every((key) => value[key] === settings[key])) return;
+    const reset = predictionSettingsChanged(settings, value);
     settings = value;
-    for (const listener of listeners) listener();
+    for (const listener of listeners) listener(reset);
   };
   const lifecycle = new AbortController();
   const read = async () => {
@@ -945,6 +975,11 @@ function apply(ctx) {
     subscribe(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);
+    },
+    subscribePrediction(listener) {
+      return api.subscribe((reset) => {
+        if (reset) listener();
+      });
     },
     async load() {
       const current = ++revision;

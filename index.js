@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { API_PATH, DEFAULTS, LIMITS } from './src/config.js'
+import { ACCEPT_KEYS, API_PATH, DEFAULTS, LIMITS, predictionSettingsChanged } from './src/config.js'
 import { createEngine } from './src/engine.js'
 
 export const name = 'chuanqq-dsh-next-prompt'
@@ -8,6 +8,7 @@ export const inject = ['connection', 'llm', 'modelController', 'storageDomain', 
 const routePart = z.string().max(512).regex(/^[^\x00-\x1f\x7f]*$/)
 const settingsSchema = z.strictObject({
   enabled: z.boolean(),
+  acceptKey: z.enum(ACCEPT_KEYS).default(DEFAULTS.acceptKey),
   provider: routePart,
   model: routePart,
   thinking: z.boolean(),
@@ -124,7 +125,7 @@ export async function apply(ctx, config = {}) {
           if (!available) return json({ error: 'model-unavailable' }, 400)
         }
         await storage.global.set(next)
-        engine.reset()
+        if (predictionSettingsChanged(current, next)) engine.reset()
         return json(settings())
       }
       case 'predict': return predictionResponse(engine, request.signal, payload)

@@ -302,6 +302,16 @@ test('host settings validate the selected route, survive reload and remain acces
   const snapshot = await (await call({ op: 'load' })).json()
   assert.deepEqual(snapshot.models, [{ provider: 'local', model: 'fast', label: 'Fast', efforts: ['off'] }])
   assert.deepEqual(snapshot.settings, DEFAULTS)
+  assert.equal(snapshot.settings.acceptKey, 'Tab')
+  delete stored.acceptKey
+  await apply(ctx)
+  assert.equal(stored.acceptKey, 'Tab')
+  assert.equal((await save({ acceptKey: 'Enter' })).status, 400)
+  for (const acceptKey of ['ArrowRight', 'Alt+ArrowRight', 'none', 'Tab']) {
+    assert.equal((await save({ acceptKey })).status, 200)
+    await apply(ctx)
+    assert.equal((await (await call({ op: 'read' })).json()).acceptKey, acceptKey)
+  }
   for (const patch of [{ model: 'fast' }, { model: 'absent', provider: 'local' }, { extra: true },
     { enabled: 'true' }, { contextBudget: 128 }, { maxOutputTokens: 1.5 }, { timeoutMs: 999999 }]) {
     assert.equal((await save(patch)).status, 400)
