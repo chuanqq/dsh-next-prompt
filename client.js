@@ -36,19 +36,68 @@ __export(client_exports, {
 module.exports = __toCommonJS(client_exports);
 
 // src/config.js
+var PRESETS = Object.freeze({
+  economy: {
+    contextBudget: 2048,
+    historyTurns: 2,
+    candidates: 1,
+    maxOutputTokens: 256,
+    maxChars: 240,
+    thinking: false,
+    effort: "low",
+    timeoutMs: 6e3,
+    styleSamples: 3,
+    style: "off",
+    memoryBudget: 256,
+    ranking: "model",
+    filter: "smart"
+  },
+  balanced: {
+    contextBudget: 8192,
+    historyTurns: 5,
+    candidates: 3,
+    maxOutputTokens: 768,
+    maxChars: 600,
+    thinking: true,
+    effort: "low",
+    timeoutMs: 12e3,
+    styleSamples: 10,
+    style: "normal",
+    memoryBudget: 768,
+    ranking: "smart",
+    filter: "smart"
+  },
+  quality: {
+    contextBudget: 16384,
+    historyTurns: 10,
+    candidates: 3,
+    maxOutputTokens: 2048,
+    maxChars: 1200,
+    thinking: true,
+    effort: "high",
+    timeoutMs: 25e3,
+    styleSamples: 20,
+    style: "strong",
+    memoryBudget: 1600,
+    ranking: "smart",
+    filter: "smart"
+  }
+});
+var PROFILE_KEYS = Object.keys(PRESETS.quality);
+var LENGTH_PREFERENCES = Object.freeze(["detailed", "auto", "concise"]);
 var DEFAULTS = Object.freeze({
   enabled: true,
   acceptKey: "Tab",
   provider: "",
   model: "",
-  thinking: false,
-  effort: "low",
-  contextBudget: 800,
-  maxOutputTokens: 64,
-  maxChars: 48,
+  preset: "quality",
+  customProfile: null,
+  ...PRESETS.quality,
+  lengthPreference: "detailed",
+  guidance: "",
+  cycleKeys: "alt",
   trigger: "prefetch",
-  delayMs: 350,
-  timeoutMs: 8e3
+  delayMs: 350
 });
 var ACCEPT_KEYS = Object.freeze(["Tab", "ArrowRight", "Alt+ArrowRight", "none"]);
 function acceptKeyLabel(key) {
@@ -57,12 +106,16 @@ function acceptKeyLabel(key) {
   return key === "none" ? "" : "Tab";
 }
 function predictionSettingsChanged(previous, next) {
-  return !previous || !next || Object.keys(DEFAULTS).some((key) => key !== "acceptKey" && previous[key] !== next[key]);
+  return !previous || !next || Object.keys(DEFAULTS).some((key) => !["acceptKey", "cycleKeys", "preset", "customProfile"].includes(key) && previous[key] !== next[key]);
 }
 var LIMITS = Object.freeze({
-  contextBudget: [256, 8192],
-  maxOutputTokens: [16, 2048],
-  maxChars: [16, 180],
+  contextBudget: [256, 32768],
+  historyTurns: [1, 20],
+  memoryBudget: [0, 4096],
+  styleSamples: [1, 20],
+  candidates: [1, 5],
+  maxOutputTokens: [16, 8192],
+  maxChars: [16, 2e3],
   delayMs: [0, 5e3],
   timeoutMs: [1e3, 6e4]
 });
@@ -75,8 +128,12 @@ var import_react = __toESM(require("react"), 1);
 function emptyDraft(input) {
   return input?.phase === "plain" && input.draft === "" && !input.claim && !input.attachmentIds?.length && !input.occurrences?.length && !input.queue?.length;
 }
-function suggestionGesture(event, acceptKey = DEFAULTS.acceptKey) {
-  if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229 || event.ctrlKey || event.metaKey || event.shiftKey) return;
+function suggestionGesture(event, acceptKey = DEFAULTS.acceptKey, cycleKeys = DEFAULTS.cycleKeys) {
+  if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229 || event.metaKey || event.shiftKey) return;
+  const cycle = cycleKeys === "alt" ? event.altKey && !event.ctrlKey : cycleKeys === "ctrl" && event.ctrlKey && !event.altKey;
+  if (cycle && event.key === "ArrowUp") return "previous";
+  if (cycle && event.key === "ArrowDown") return "next";
+  if (event.ctrlKey) return;
   if (!event.altKey && event.key === "Escape") return "dismiss";
   if (event.key === "Tab" && !event.altKey && acceptKey === "Tab") return "accept";
   if (event.key === "ArrowRight" && acceptKey === (event.altKey ? "Alt+ArrowRight" : "ArrowRight")) return "accept";
@@ -84,12 +141,14 @@ function suggestionGesture(event, acceptKey = DEFAULTS.acceptKey) {
 function createController({ api, sessionId, cache, read, display, inputActions, setGenerating = () => {
 } }) {
   let running, activeTurn, attempted = false, armed = false, stopped = false;
-  let timer, request, offer, text;
-  function remember(value) {
-    text = value;
+  let timer, request, offer;
+  let items = [], index = 0;
+  function remember(values, selected = 0) {
+    items = values ?? [];
+    index = selected;
     if (activeTurn == null) return;
     cache.delete(sessionId);
-    cache.set(sessionId, { turn: activeTurn, text });
+    cache.set(sessionId, { turn: activeTurn, items, index });
     if (cache.size > 32) cache.delete(cache.keys().next().value);
   }
   function clearTimer() {
@@ -119,7 +178,7 @@ function createController({ api, sessionId, cache, read, display, inputActions, 
     if (running || !settings?.enabled) {
       armed = false;
       cache.delete(sessionId);
-      text = void 0;
+      items = [];
       activeTurn = void 0;
       cancel();
       return;
@@ -129,7 +188,7 @@ function createController({ api, sessionId, cache, read, display, inputActions, 
       activeTurn = view.turn;
       attempted = false;
       armed = view.eligible;
-      text = void 0;
+      items = [];
       cache.delete(sessionId);
     } else if (view.turn != null && view.turn !== activeTurn) {
       if (activeTurn != null) {
@@ -139,16 +198,19 @@ function createController({ api, sessionId, cache, read, display, inputActions, 
       }
       activeTurn = view.turn;
       const previous = cache.get(sessionId);
-      text = previous?.turn === activeTurn ? previous.text : void 0;
-      if (previous?.turn === activeTurn) attempted = true;
+      const cached = previous?.turn === activeTurn;
+      items = cached ? previous.items : [];
+      index = cached ? previous.index : 0;
+      if (cached) attempted = true;
     }
     if (!view.eligible || request && request.revision !== view.revision) {
       cancel();
       return;
     }
+    const text = items[index];
     if (text && view.engaged) {
       if (offer?.editor !== view.editor || offer?.revision !== view.revision || offer?.text !== text) {
-        offer = { editor: view.editor, revision: view.revision, text, codinput: view.codinput };
+        offer = { editor: view.editor, revision: view.revision, text, codinput: view.codinput, index, total: items.length };
         display(offer);
       }
     } else hide();
@@ -184,7 +246,7 @@ function createController({ api, sessionId, cache, read, display, inputActions, 
       const view = read();
       if (view.running || !view.eligible || pending.revision !== view.revision || view.turn != null && result.turn !== view.turn) return;
       activeTurn = result.turn;
-      remember(result.text);
+      remember(result.candidates ?? (result.text ? [result.text] : []));
     } catch {
     } finally {
       if (request === pending) {
@@ -204,6 +266,12 @@ function createController({ api, sessionId, cache, read, display, inputActions, 
     const current = offer;
     sync();
     if (current !== offer) return false;
+    if (gesture === "previous" || gesture === "next") {
+      if (items.length < 2) return false;
+      remember(items, (index + (gesture === "next" ? 1 : -1) + items.length) % items.length);
+      sync();
+      return true;
+    }
     if (gesture === "accept") {
       const span = inputActions.captureInsertion();
       if (span.draftRev !== current.revision || span.start !== 0 || span.end !== 0 || !inputActions.insertText(current.text, span)) return false;
@@ -219,7 +287,8 @@ function createController({ api, sessionId, cache, read, display, inputActions, 
     settingsChanged() {
       cancel();
       cache.delete(sessionId);
-      running = activeTurn = text = void 0;
+      running = activeTurn = void 0;
+      items = [];
       armed = attempted = false;
       sync();
     },
@@ -231,7 +300,7 @@ function createController({ api, sessionId, cache, read, display, inputActions, 
 }
 
 // src/composer.css
-var composer_default = "[data-composer-placeholder] [data-cqq-dnp-placeholder] {\n  color: color-mix(in srgb, var(--dsw-alias-label-primary, CanvasText) 50%, transparent);\n  font-weight: 400;\n}\n.cqq-dnp-generating {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  min-height: 26px;\n  color: var(--dsw-alias-label-secondary, GrayText);\n  font-size: 12px;\n  white-space: nowrap;\n  pointer-events: none;\n  user-select: none;\n}\n.cqq-dnp-spinner {\n  width: 11px;\n  height: 11px;\n  border: 1.5px solid color-mix(in srgb, currentColor 22%, transparent);\n  border-top-color: currentColor;\n  border-radius: 50%;\n  animation: cqq-dnp-spin .9s linear infinite;\n}\n@keyframes cqq-dnp-spin { to { transform: rotate(360deg); } }\n@media (prefers-reduced-motion: reduce) {\n  .cqq-dnp-spinner { animation: none; }\n}\n.cqq-dnp-accept {\n  box-sizing: border-box;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 5px;\n  padding: 0 7px;\n  min-height: 26px;\n  border: 1px solid var(--dsw-alias-border-l2, color-mix(in srgb, currentColor 14%, transparent));\n  border-radius: 8px;\n  font: inherit;\n  font-size: 12px;\n  line-height: 1;\n  white-space: nowrap;\n  cursor: pointer;\n  background: transparent;\n  color: var(--dsw-alias-label-secondary, inherit);\n}\n.cqq-dnp-accept:hover, .cqq-dnp-accept:focus-visible {\n  color: var(--dsw-alias-state-business-primary, inherit);\n  background: color-mix(in srgb, currentColor 7%, transparent);\n}\n.cqq-dnp-accept kbd {\n  font: inherit;\n  font-size: 11px;\n  color: var(--dsw-alias-label-tertiary, inherit);\n}\n@media (pointer: coarse), (max-width: 550px) {\n  .cqq-dnp-accept kbd { display: none; }\n}\n";
+var composer_default = '[data-composer-placeholder] [data-cqq-dnp-placeholder] {\n  display: block;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n  overflow: hidden;\n  color: color-mix(in srgb, var(--dsw-alias-label-primary, CanvasText) 50%, transparent);\n  font-weight: 400;\n}\n.cqq-dnp-actions-bar, .cqq-dnp-cycle {\n  display: inline-flex;\n  align-items: center;\n  gap: 3px;\n  white-space: nowrap;\n  font-size: 12px;\n  color: var(--dsw-alias-label-secondary, GrayText);\n  font-variant-numeric: tabular-nums;\n}\n.cqq-dnp-cycle button, .cqq-dnp-expand {\n  display: grid;\n  place-items: center;\n  cursor: pointer;\n  width: 23px;\n  height: 26px;\n  padding: 0;\n  color: inherit;\n  background: transparent;\n  font: 20px/1 system-ui;\n  border: 0;\n  border-radius: 7px;\n}\n.cqq-dnp-expand {\n  padding: 0 5px;\n  width: auto;\n  font: inherit;\n}\n.cqq-dnp-cycle button:hover, .cqq-dnp-expand:hover, .cqq-dnp-expand[aria-expanded="true"] {\n  background: color-mix(in srgb, currentColor 9%, transparent);\n  color: var(--dsw-alias-state-business-primary, Highlight);\n}\n.cqq-dnp-detail {\n  /* Anchor to the composer card, above the draft, even when its tools wrap. */\n  position: absolute;\n  bottom: calc(100% + 8px);\n  right: 0;\n  box-sizing: border-box;\n  width: 100%;\n  max-height: min(40vh, 300px);\n  overflow-y: auto;\n  overscroll-behavior: contain;\n  text-align: start;\n  padding: 12px 16px;\n  background: var(--dsw-alias-bg-layer-2, Canvas);\n  color: var(--dsw-alias-label-primary, CanvasText);\n  border: 1px solid color-mix(in srgb, currentColor 12%, transparent);\n  border-radius: 16px;\n  box-shadow: 0 3px 18px #0001;\n  white-space: normal;\n  font: 13px/1.6 system-ui;\n  overflow-wrap: anywhere;\n  z-index: 10;\n}\n.cqq-dnp-generating {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  min-height: 26px;\n  color: var(--dsw-alias-label-secondary, GrayText);\n  font-size: 12px;\n  white-space: nowrap;\n  pointer-events: none;\n  user-select: none;\n}\n.cqq-dnp-spinner {\n  width: 11px;\n  height: 11px;\n  border: 1.5px solid color-mix(in srgb, currentColor 22%, transparent);\n  border-top-color: currentColor;\n  border-radius: 50%;\n  animation: cqq-dnp-spin .9s linear infinite;\n}\n@keyframes cqq-dnp-spin { to { transform: rotate(360deg); } }\n@media (prefers-reduced-motion: reduce) {\n  .cqq-dnp-spinner { animation: none; }\n}\n.cqq-dnp-accept {\n  box-sizing: border-box;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 5px;\n  padding: 0 7px;\n  min-height: 26px;\n  border: 1px solid var(--dsw-alias-border-l2, color-mix(in srgb, currentColor 14%, transparent));\n  border-radius: 8px;\n  font: inherit;\n  font-size: 12px;\n  line-height: 1;\n  white-space: nowrap;\n  cursor: pointer;\n  background: transparent;\n  color: var(--dsw-alias-label-secondary, inherit);\n}\n.cqq-dnp-accept:hover, .cqq-dnp-accept:focus-visible {\n  color: var(--dsw-alias-state-business-primary, inherit);\n  background: color-mix(in srgb, currentColor 7%, transparent);\n}\n.cqq-dnp-accept kbd {\n  font: inherit;\n  font-size: 11px;\n  color: var(--dsw-alias-label-tertiary, inherit);\n}\n@media (pointer: coarse), (max-width: 550px) {\n  .cqq-dnp-accept kbd { display: none; }\n}\n';
 
 // src/composer.jsx
 var placeholderSlot = "conversation.input.placeholder";
@@ -375,9 +444,10 @@ function attach({ card, api, sessionId, inputActions, cache, latest, display, se
     queueMicrotask(sync);
   }, options);
   card.addEventListener("keydown", (event) => {
-    const gesture = suggestionGesture(event, api.getSettings()?.acceptKey);
+    const settings = api.getSettings();
+    const gesture = suggestionGesture(event, settings?.acceptKey, settings?.cycleKeys);
     if (!gesture || !fromEditor(event)) return;
-    if (gesture === "accept" && !codinput && !card.querySelector("[data-cqq-dnp-placeholder]")) return;
+    if (gesture !== "dismiss" && !codinput && !card.querySelector("[data-cqq-dnp-placeholder]")) return;
     if (controller.act(gesture)) {
       event.preventDefault();
       event.stopPropagation();
@@ -388,7 +458,7 @@ function attach({ card, api, sessionId, inputActions, cache, latest, display, se
   refresh();
   return {
     sync,
-    accept: () => controller.act("accept"),
+    act: controller.act,
     stop() {
       listeners.abort();
       unsubscribe();
@@ -398,13 +468,23 @@ function attach({ card, api, sessionId, inputActions, cache, latest, display, se
     }
   };
 }
+function FullText({ offer, t }) {
+  const [expanded, setExpanded] = (0, import_react.useState)(false);
+  function toggle() {
+    if (!expanded) offer.editor.focus({ preventScroll: true });
+    setExpanded((value) => !value);
+  }
+  return /* @__PURE__ */ import_react.default.createElement(import_react.default.Fragment, null, /* @__PURE__ */ import_react.default.createElement("button", { type: "button", className: "cqq-dnp-expand", "aria-expanded": expanded, onClick: toggle }, t(expanded ? "collapse" : "expand")), expanded && /* @__PURE__ */ import_react.default.createElement("span", { className: "cqq-dnp-detail", key: offer.index }, offer.text));
+}
 function Composer({ ctx, api, cache, sessionId, useSession, useProjection, useInput, inputActions, t }) {
   const anchor = (0, import_react.useRef)(null);
   const engine = (0, import_react.useRef)(null);
   const latest = (0, import_react.useRef)(null);
   const [offer, display] = (0, import_react.useState)(null);
   const [generating, setGenerating] = (0, import_react.useState)(false);
-  const shortcut = acceptKeyLabel((0, import_react.useSyncExternalStore)(api.subscribe, api.getSettings)?.acceptKey);
+  const settings = (0, import_react.useSyncExternalStore)(api.subscribe, api.getSettings);
+  const shortcut = acceptKeyLabel(settings?.acceptKey);
+  const cycle = settings?.cycleKeys === "none" ? "" : settings?.cycleKeys === "ctrl" ? "Ctrl" : "Alt";
   const session = useSession(identity);
   const input = useInput(identity);
   const turn = useProjection("turnOutline", lastTurn);
@@ -432,15 +512,32 @@ function Composer({ ctx, api, cache, sessionId, useSession, useProjection, useIn
     }, Placeholder));
   }, [offer, ctx, sessionId]);
   const label = t?.("accept") ?? "采纳";
-  return /* @__PURE__ */ import_react.default.createElement(import_react.default.Fragment, null, /* @__PURE__ */ import_react.default.createElement("span", { hidden: true, ref: anchor, "data-cqq-dnp-anchor": "" }), (offer || generating) && /* @__PURE__ */ import_react.default.createElement("style", null, composer_default), generating && !offer && /* @__PURE__ */ import_react.default.createElement("span", { className: "cqq-dnp-generating", role: "status", "aria-live": "polite" }, /* @__PURE__ */ import_react.default.createElement("span", { "aria-hidden": "true", className: "cqq-dnp-spinner" }), t?.("generating") ?? "正在生成提示词…"), offer && /* @__PURE__ */ import_react.default.createElement(import_react.default.Fragment, null, /* @__PURE__ */ import_react.default.createElement(
+  return /* @__PURE__ */ import_react.default.createElement(import_react.default.Fragment, null, /* @__PURE__ */ import_react.default.createElement("span", { hidden: true, ref: anchor, "data-cqq-dnp-anchor": "" }), (offer || generating) && /* @__PURE__ */ import_react.default.createElement("style", null, composer_default), generating && !offer && /* @__PURE__ */ import_react.default.createElement("span", { className: "cqq-dnp-generating", role: "status", "aria-live": "polite" }, /* @__PURE__ */ import_react.default.createElement("span", { "aria-hidden": "true", className: "cqq-dnp-spinner" }), t?.("generating") ?? "正在生成提示词…"), offer && /* @__PURE__ */ import_react.default.createElement("span", { className: "cqq-dnp-actions-bar", onMouseDown: (event) => event.preventDefault() }, offer.total > 1 && /* @__PURE__ */ import_react.default.createElement("span", { className: "cqq-dnp-cycle" }, /* @__PURE__ */ import_react.default.createElement(
+    "button",
+    {
+      type: "button",
+      "aria-label": t("previous"),
+      title: t("previous") + (cycle ? " · " + cycle + " + ↑" : ""),
+      onClick: () => engine.current?.act("previous")
+    },
+    "‹"
+  ), /* @__PURE__ */ import_react.default.createElement("span", { "aria-live": "polite" }, offer.index + 1, "/", offer.total), /* @__PURE__ */ import_react.default.createElement(
+    "button",
+    {
+      type: "button",
+      "aria-label": t("next"),
+      title: t("next") + (cycle ? " · " + cycle + " + ↓" : ""),
+      onClick: () => engine.current?.act("next")
+    },
+    "›"
+  )), offer.text.length > 36 && /* @__PURE__ */ import_react.default.createElement(FullText, { offer, t }), /* @__PURE__ */ import_react.default.createElement(
     "button",
     {
       type: "button",
       className: "cqq-dnp-accept",
       title: offer.text,
       "aria-label": label + " · " + offer.text,
-      onMouseDown: (event) => event.preventDefault(),
-      onClick: () => engine.current?.accept()
+      onClick: () => engine.current?.act("accept")
     },
     label,
     shortcut && /* @__PURE__ */ import_react.default.createElement("kbd", null, shortcut)
@@ -449,8 +546,8 @@ function Composer({ ctx, api, cache, sessionId, useSession, useProjection, useIn
 function registerComposer(ctx, api) {
   const cache = /* @__PURE__ */ new Map();
   ctx.effect(() => ctx.locale.register(locale, {
-    zh: { accept: "采纳", generating: "正在生成提示词…" },
-    en: { accept: "Accept", generating: "Generating suggestion…" }
+    zh: { accept: "采纳", generating: "正在生成提示词…", previous: "上一条建议", next: "下一条建议", expand: "全文", collapse: "收起" },
+    en: { accept: "Accept", generating: "Generating suggestion…", previous: "Previous suggestion", next: "Next suggestion", expand: "More", collapse: "Less" }
   }), "chuanqq-dsh-next-prompt: composer labels");
   ctx.effect(() => api.subscribePrediction(() => cache.clear()), "chuanqq-dsh-next-prompt: expire cached suggestions");
   function Entry(props) {
@@ -465,6 +562,17 @@ function registerComposer(ctx, api) {
 var import_react2 = __toESM(require("react"), 1);
 
 // src/settings-model.js
+function editSettings(draft, patch) {
+  if (patch.preset) {
+    if (patch.preset === "custom") return { ...draft.customProfile, ...patch };
+    return { ...PRESETS[patch.preset], ...patch };
+  }
+  if (!PROFILE_KEYS.some((key) => key in patch && patch[key] !== draft[key])) return patch;
+  const edited = { ...draft, ...patch };
+  const customProfile = Object.fromEntries(PROFILE_KEYS.map((k) => [k, edited[k]]));
+  const valid = PROFILE_KEYS.every((k) => !(k in LIMITS) || validNumber(k, edited[k]));
+  return { ...patch, preset: "custom", ...valid ? { customProfile } : {} };
+}
 var routeId = ({ provider, model }) => model ? JSON.stringify([provider, model]) : "";
 var isOff = (effort) => effort === "off" || effort === "none";
 function capabilities(models, draft) {
@@ -585,7 +693,7 @@ var settings_default = `.cqq-dnp-settings {
 .cqq-dnp-settings .cqq-dnp-last-outcome { flex-basis: 100%; }
 .cqq-dnp-settings .cqq-dnp-actions > span { flex: 1 1 96px; }
 
-.cqq-dnp-settings :is(button, select, input) {
+.cqq-dnp-settings :is(button, select, input, textarea) {
   margin: 0;
   border: 1px solid var(--cqq-dnp-line);
   border-radius: var(--dsw-radius-sm, 8px);
@@ -646,6 +754,42 @@ var settings_default = `.cqq-dnp-settings {
   .cqq-dnp-settings button[type="submit"]:enabled:hover { background: var(--dsw-alias-button-primary-hover, CanvasText); }
 }
 
+.cqq-dnp-settings textarea { width: 100%; resize: vertical; }
+.cqq-dnp-presets, .cqq-dnp-count {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 5px;
+}
+.cqq-dnp-count {
+  width: min(68%, 310px);
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  font-variant-numeric: tabular-nums;
+}
+.cqq-dnp-settings :is(.cqq-dnp-presets, .cqq-dnp-count) button { padding-inline: 4px; }
+.cqq-dnp-settings .cqq-dnp-summary {
+  text-align: center;
+  color: var(--cqq-dnp-ink);
+  font-variant-numeric: tabular-nums;
+}
+.cqq-dnp-settings :is(.cqq-dnp-presets, .cqq-dnp-count) button[aria-pressed="true"] {
+  color: var(--cqq-dnp-accent);
+  border-color: var(--cqq-dnp-accent);
+  background: color-mix(in srgb, var(--cqq-dnp-accent) 9%, transparent);
+  font-weight: 600;
+}
+.cqq-dnp-settings .cqq-dnp-actions {
+  position: sticky;
+  z-index: 1;
+  bottom: 0;
+  box-shadow: 0 24px 0 var(--dsw-alias-bg-layer-2, Canvas);
+  background: var(--dsw-alias-bg-layer-2, Canvas);
+  border-top: 1px solid var(--cqq-dnp-line);
+  padding: 10px 0;
+}
+@container cqq-dnp-settings (max-width: 340px) {
+  .cqq-dnp-presets { grid-template-columns: repeat(2, 1fr); }
+}
+
 @media (pointer: coarse) {
   .cqq-dnp-settings :is(input[type="number"], select) { font-size: 16px; }
   .cqq-dnp-settings :is(.cqq-dnp-toggle, select, input[type="number"], button) { min-height: 42px; }
@@ -665,6 +809,43 @@ var settings_default = `.cqq-dnp-settings {
 var PACKAGE = "@supaaa/dsh-next-prompt";
 var NS = PACKAGE + ".settings";
 var zh = {
+  preset: "预测档位",
+  quality: "高质量",
+  balanced: "均衡",
+  economy: "经济",
+  custom: "自定义",
+  summary: "{turns} 轮对话 · 最多 {count} 条 · 输入 {input} / 输出 {output} tokens",
+  presetHint: "修改档位参数会自动转为自定义。切换档位保留模型和快捷键。更多上下文与思考可能增加费用和等待时间。",
+  historyTurns: "对话轮数",
+  candidates: "候选数量",
+  memoryBudget: "目标与约束预算",
+  lengthPreference: "长度偏好",
+  detailed: "偏详细",
+  auto: "自动",
+  concise: "偏简短",
+  detailedHint: "优先写清背景、具体诉求和关键条件。简单追问可以短一些，复杂任务可用多句话。",
+  autoHint: "由模型根据当前任务和对话习惯决定篇幅。",
+  conciseHint: "尽量简短，同时保留影响下一步的关键条件。",
+  style: "会话语气",
+  styleSamples: "风格采样条数",
+  normal: "适度模仿",
+  strong: "增强模仿",
+  styleHint: "只分析本会话用户消息的常用开头、句长与标点，不跨会话存储。目标与约束预算计入总预算，设为 0 可关闭额外提取。",
+  ranking: "候选排序",
+  smartRank: "结合上下文重排",
+  modelRank: "模型原始顺序",
+  filter: "候选过滤",
+  smartFilter: "区分讨论与执行",
+  strictFilter: "严格关键词",
+  guidance: "预测偏好（可选）",
+  guideExample: "例如：给出设计后，我一般先问实际成本和兼容性。尽量用中文，保留专业术语。",
+  guideHint: "会作为偏好随上下文发给所选模型，请勿填写隐私或密钥。",
+  cycleKeys: "切换候选",
+  buttons: "仅点击箭头",
+  lastContext: "最近输入估算",
+  rounds: "轮",
+  usable: "有效候选",
+  multiHint: "所有候选和思考共用一次输出预算。依据不足或过滤后，实际条数可能更少。",
   title: "下一句预测",
   enabled: "启用下一句预测",
   acceptKey: "采纳快捷键",
@@ -675,7 +856,7 @@ var zh = {
   model: "预测模型",
   follow: "跟随当前会话",
   refresh: "刷新模型和用量",
-  routeHint: "仅向所选模型发送当前会话的近期对话片段。建议选择快速、低价的模型。",
+  routeHint: "所选模型会收到本会话的对话片段，以及已启用的目标、约束、语气特征和预测偏好。",
   noModels: "未获取到模型列表。可先跟随当前会话，或在 DSH 配置模型后刷新。",
   missing: "当前不可用",
   missingHint: "列表中没有已保存的模型。请选择可用模型或刷新列表。",
@@ -690,7 +871,7 @@ var zh = {
   thinkingCost: "思考会占用输出预算。预算不足时可能得不到建议。",
   contextBudget: "上下文预算",
   maxOutputTokens: "最大输出",
-  maxChars: "建议长度上限",
+  maxChars: "单条上限",
   chars: "字符",
   trigger: "触发方式",
   prefetch: "回复后预取",
@@ -714,7 +895,7 @@ var zh = {
   invalid: "请填写 {min} 至 {max} 的整数",
   usage: "本次运行",
   calls: "{count} 次请求",
-  suggestions: "{count} 条建议",
+  suggestions: "{count} 轮有建议",
   input: "输入 {count} tokens",
   output: "输出 {count} tokens",
   cache: "复用 {count} 次",
@@ -730,6 +911,43 @@ var zh = {
   refreshed: "已刷新模型和用量"
 };
 var en = {
+  preset: "Prediction preset",
+  quality: "Quality",
+  balanced: "Balanced",
+  economy: "Economy",
+  custom: "Custom",
+  summary: "{turns} turns · Up to {count} suggestions · {input} in / {output} out (tokens)",
+  presetHint: "Editing a preset creates a custom profile. The model and shortcuts stay unchanged. More context and reasoning can increase cost and latency.",
+  historyTurns: "Conversation turns",
+  candidates: "Suggestions",
+  memoryBudget: "Goal and constraints",
+  lengthPreference: "Length preference",
+  detailed: "Detailed",
+  auto: "Automatic",
+  concise: "Concise",
+  detailedHint: "Include relevant context, the request and key constraints. Simple questions can be short, complex requests can use several sentences.",
+  autoHint: "Let the model choose the length based on the task and conversation.",
+  conciseHint: "Keep it short while preserving important conditions.",
+  style: "Session style",
+  styleSamples: "Style samples",
+  normal: "Moderate",
+  strong: "Strong",
+  styleHint: "Learn common openings, length and punctuation in this thread only. The goal budget is part of the input limit. Set it to 0 to skip extra extraction.",
+  ranking: "Ranking",
+  smartRank: "Contextual ranking",
+  modelRank: "Model order",
+  filter: "Filtering",
+  smartFilter: "Distinguish discussion from action",
+  strictFilter: "Strict keywords",
+  guidance: "Prediction preferences (optional)",
+  guideExample: "After a design I usually ask about cost and compatibility.",
+  guideHint: "Shared with the selected model. Do not include personal information or credentials.",
+  cycleKeys: "Cycle suggestions",
+  buttons: "Buttons only",
+  lastContext: "Last estimated input",
+  rounds: "turns",
+  usable: "Candidates",
+  multiHint: "Suggestions and reasoning share one output budget. Limited context or filtering can reduce the count.",
   title: "Next prompt",
   enabled: "Suggest my next prompt",
   acceptKey: "Accept shortcut",
@@ -740,7 +958,7 @@ var en = {
   model: "Prediction model",
   follow: "Use the current session model",
   refresh: "Refresh models and usage",
-  routeHint: "Only recent excerpts from this conversation go to the selected model. Choose a fast, low-cost model.",
+  routeHint: "The selected model receives excerpts from this thread, plus enabled goal, constraint, style and preference data.",
   noModels: "No models found. Use the session model or configure models in DSH and refresh.",
   missing: "Unavailable",
   missingHint: "The saved model is missing. Choose an available model or refresh the list.",
@@ -755,7 +973,7 @@ var en = {
   thinkingCost: "Thinking uses output tokens. A small budget may leave no room for a suggestion.",
   contextBudget: "Context budget",
   maxOutputTokens: "Max output",
-  maxChars: "Suggestion limit",
+  maxChars: "Limit per draft",
   chars: "characters",
   trigger: "Trigger",
   prefetch: "After a reply",
@@ -779,7 +997,7 @@ var en = {
   invalid: "Enter a whole number from {min} to {max}",
   usage: "Since startup",
   calls: "{count} requests",
-  suggestions: "{count} suggestions",
+  suggestions: "{count} rounds with suggestions",
   input: "{count} input tokens",
   output: "{count} output tokens",
   cache: "{count} reuses",
@@ -825,9 +1043,30 @@ function Numeric({ t, field, unit, draft, edit }) {
     }
   ), invalid && /* @__PURE__ */ import_react2.default.createElement("small", { className: "cqq-dnp-error" }, t("invalid", { min, max })));
 }
+function Suggestions({ t, draft, edit }) {
+  const [min, max] = LIMITS.candidates;
+  return /* @__PURE__ */ import_react2.default.createElement("section", { className: "cqq-dnp-group" }, /* @__PURE__ */ import_react2.default.createElement("div", { className: "cqq-dnp-line" }, /* @__PURE__ */ import_react2.default.createElement("span", null, t("candidates")), /* @__PURE__ */ import_react2.default.createElement("div", { className: "cqq-dnp-count", role: "group", "aria-label": t("candidates") }, Array.from({ length: max - min + 1 }, (_, i) => i + min).map((n) => /* @__PURE__ */ import_react2.default.createElement(
+    "button",
+    {
+      key: n,
+      type: "button",
+      "aria-pressed": draft.candidates === n,
+      onClick: () => edit({ candidates: n })
+    },
+    n
+  )))), /* @__PURE__ */ import_react2.default.createElement("div", { className: "cqq-dnp-grid" }, /* @__PURE__ */ import_react2.default.createElement("label", null, /* @__PURE__ */ import_react2.default.createElement("span", null, t("lengthPreference")), /* @__PURE__ */ import_react2.default.createElement(
+    "select",
+    {
+      name: "lengthPreference",
+      value: draft.lengthPreference,
+      onChange: (e) => edit({ lengthPreference: e.target.value })
+    },
+    LENGTH_PREFERENCES.map((key) => /* @__PURE__ */ import_react2.default.createElement("option", { key, value: key }, t(key)))
+  )), /* @__PURE__ */ import_react2.default.createElement(Numeric, { t, draft, edit, field: "maxChars", unit: t("chars") }), /* @__PURE__ */ import_react2.default.createElement(Numeric, { t, draft, edit, field: "maxOutputTokens", unit: "tokens" })), /* @__PURE__ */ import_react2.default.createElement("p", null, t(draft.lengthPreference + "Hint"), " ", t("multiHint")));
+}
 function Usage({ t, stats }) {
   if (!stats) return null;
-  return /* @__PURE__ */ import_react2.default.createElement("div", { className: "cqq-dnp-usage" }, /* @__PURE__ */ import_react2.default.createElement("b", null, t("usage")), [["calls", "calls"], ["suggestions", "suggestions"], ["input", "inputTokens"], ["output", "outputTokens"], ["cache", "cacheHits"]].map(([key, field]) => /* @__PURE__ */ import_react2.default.createElement("span", { key }, t(key, { count: stats[field].toLocaleString() }))), stats.lastOutcome && /* @__PURE__ */ import_react2.default.createElement("span", { className: "cqq-dnp-last-outcome" }, t("lastResult"), " · ", t(stats.lastOutcome)));
+  return /* @__PURE__ */ import_react2.default.createElement("div", { className: "cqq-dnp-usage" }, /* @__PURE__ */ import_react2.default.createElement("b", null, t("usage")), [["calls", "calls"], ["suggestions", "suggestions"], ["input", "inputTokens"], ["output", "outputTokens"], ["cache", "cacheHits"]].map(([key, field]) => /* @__PURE__ */ import_react2.default.createElement("span", { key }, t(key, { count: stats[field].toLocaleString() }))), stats.lastOutcome && /* @__PURE__ */ import_react2.default.createElement("span", { className: "cqq-dnp-last-outcome" }, t("lastResult"), " · ", t(stats.lastOutcome)), !!stats.lastTurns && /* @__PURE__ */ import_react2.default.createElement("span", null, t("lastContext"), " ≈ ", stats.lastInputEstimate, " tokens · ", stats.lastTurns, " ", t("rounds"), " · ", t("usable"), " ", stats.lastCandidates ?? 0));
 }
 function Settings({ t, api, view }) {
   const current = (0, import_react2.useSyncExternalStore)(api.subscribe, api.getSettings);
@@ -865,7 +1104,7 @@ function Settings({ t, api, view }) {
   const edit = (patch) => {
     setStatus("");
     setEdits((old) => {
-      const next = { ...old, ...patch };
+      const next = { ...old, ...editSettings({ ...saved, ...old }, patch) };
       for (const key of Object.keys(next)) if (next[key] === saved[key]) delete next[key];
       return next;
     });
@@ -884,7 +1123,21 @@ function Settings({ t, api, view }) {
     }
   }
   const numberProps = { t, draft, edit };
-  return /* @__PURE__ */ import_react2.default.createElement("form", { className: "cqq-dnp-settings", "aria-label": t("title"), onSubmit: save, noValidate: true }, /* @__PURE__ */ import_react2.default.createElement("style", null, settings_default), view !== "page" && /* @__PURE__ */ import_react2.default.createElement("h2", null, t("title")), /* @__PURE__ */ import_react2.default.createElement("fieldset", { disabled: busy }, /* @__PURE__ */ import_react2.default.createElement("section", { className: "cqq-dnp-group" }, /* @__PURE__ */ import_react2.default.createElement(Toggle, { name: "enabled", text: t("enabled"), checked: draft.enabled, onChange: (enabled) => edit({ enabled }) }), /* @__PURE__ */ import_react2.default.createElement("p", null, t("intro")), /* @__PURE__ */ import_react2.default.createElement("label", { className: "cqq-dnp-line" }, /* @__PURE__ */ import_react2.default.createElement("span", null, t("acceptKey")), /* @__PURE__ */ import_react2.default.createElement(
+  return /* @__PURE__ */ import_react2.default.createElement("form", { className: "cqq-dnp-settings", "aria-label": t("title"), onSubmit: save, noValidate: true }, /* @__PURE__ */ import_react2.default.createElement("style", null, settings_default), view !== "page" && /* @__PURE__ */ import_react2.default.createElement("h2", null, t("title")), /* @__PURE__ */ import_react2.default.createElement("fieldset", { disabled: busy }, /* @__PURE__ */ import_react2.default.createElement("section", { className: "cqq-dnp-group" }, /* @__PURE__ */ import_react2.default.createElement(Toggle, { name: "enabled", text: t("enabled"), checked: draft.enabled, onChange: (enabled) => edit({ enabled }) }), /* @__PURE__ */ import_react2.default.createElement("p", null, t("intro")), /* @__PURE__ */ import_react2.default.createElement("div", { className: "cqq-dnp-presets", role: "group", "aria-label": t("preset") }, [...Object.keys(PRESETS), "custom"].map((key) => /* @__PURE__ */ import_react2.default.createElement(
+    "button",
+    {
+      key,
+      type: "button",
+      "aria-pressed": draft.preset === key,
+      onClick: () => edit({ preset: key })
+    },
+    t(key)
+  ))), !invalid && /* @__PURE__ */ import_react2.default.createElement("p", { className: "cqq-dnp-summary" }, t("summary", {
+    turns: draft.historyTurns,
+    count: draft.candidates,
+    input: draft.contextBudget.toLocaleString(),
+    output: draft.maxOutputTokens.toLocaleString()
+  })), /* @__PURE__ */ import_react2.default.createElement("p", null, t("presetHint"))), /* @__PURE__ */ import_react2.default.createElement(Suggestions, { ...numberProps }), /* @__PURE__ */ import_react2.default.createElement("section", { className: "cqq-dnp-group" }, /* @__PURE__ */ import_react2.default.createElement("label", { className: "cqq-dnp-line" }, /* @__PURE__ */ import_react2.default.createElement("span", null, t("acceptKey")), /* @__PURE__ */ import_react2.default.createElement(
     "select",
     {
       name: "acceptKey",
@@ -893,7 +1146,7 @@ function Settings({ t, api, view }) {
       onChange: (event) => edit({ acceptKey: event.target.value })
     },
     ACCEPT_KEYS.map((key) => /* @__PURE__ */ import_react2.default.createElement("option", { key, value: key }, key === "none" ? t("clickOnly") : key === "ArrowRight" ? t("right") : acceptKeyLabel(key)))
-  )), /* @__PURE__ */ import_react2.default.createElement("p", null, t("shortcutHint"))), /* @__PURE__ */ import_react2.default.createElement("section", { className: "cqq-dnp-group" }, /* @__PURE__ */ import_react2.default.createElement("div", { className: "cqq-dnp-line" }, /* @__PURE__ */ import_react2.default.createElement("span", null, t("model")), /* @__PURE__ */ import_react2.default.createElement("button", { className: "cqq-dnp-refresh", type: "button", onClick: reload }, t("refresh"))), /* @__PURE__ */ import_react2.default.createElement(
+  )), /* @__PURE__ */ import_react2.default.createElement("p", null, t("shortcutHint")), /* @__PURE__ */ import_react2.default.createElement("label", { className: "cqq-dnp-line" }, /* @__PURE__ */ import_react2.default.createElement("span", null, t("cycleKeys")), /* @__PURE__ */ import_react2.default.createElement("select", { name: "cycleKeys", value: draft.cycleKeys, onChange: (e) => edit({ cycleKeys: e.target.value }) }, /* @__PURE__ */ import_react2.default.createElement("option", { value: "alt" }, "Alt + ↑ / ↓"), /* @__PURE__ */ import_react2.default.createElement("option", { value: "ctrl" }, "Ctrl + ↑ / ↓"), /* @__PURE__ */ import_react2.default.createElement("option", { value: "none" }, t("buttons"))))), /* @__PURE__ */ import_react2.default.createElement("section", { className: "cqq-dnp-group" }, /* @__PURE__ */ import_react2.default.createElement("div", { className: "cqq-dnp-line" }, /* @__PURE__ */ import_react2.default.createElement("span", null, t("model")), /* @__PURE__ */ import_react2.default.createElement("button", { className: "cqq-dnp-refresh", type: "button", onClick: reload }, t("refresh"))), /* @__PURE__ */ import_react2.default.createElement(
     "select",
     {
       name: "model",
@@ -922,7 +1175,17 @@ function Settings({ t, api, view }) {
       onChange: (event) => edit({ effort: event.target.value })
     },
     activeEffort ? choices.map((level) => /* @__PURE__ */ import_react2.default.createElement("option", { key: level, value: level }, level)) : /* @__PURE__ */ import_react2.default.createElement("option", { value: "" }, t(!draft.model || canDisable ? "off" : "modelDefault"))
-  ))), !missing && /* @__PURE__ */ import_react2.default.createElement("p", null, activeEffort ? [!draft.model && t("fallback"), t("thinkingCost")].filter(Boolean).join(" ") : !draft.model ? t("followThinking") : !canDisable ? t("defaultThinking") : !choices.length ? t("noEffort") : null)), /* @__PURE__ */ import_react2.default.createElement("section", { className: "cqq-dnp-group" }, /* @__PURE__ */ import_react2.default.createElement("div", { className: "cqq-dnp-grid" }, /* @__PURE__ */ import_react2.default.createElement(Numeric, { ...numberProps, field: "contextBudget", unit: "tokens" }), /* @__PURE__ */ import_react2.default.createElement(Numeric, { ...numberProps, field: "maxOutputTokens", unit: "tokens" }), /* @__PURE__ */ import_react2.default.createElement(Numeric, { ...numberProps, field: "maxChars", unit: t("chars") })), /* @__PURE__ */ import_react2.default.createElement("p", null, t("budgetHint")), /* @__PURE__ */ import_react2.default.createElement("div", { className: "cqq-dnp-grid" }, /* @__PURE__ */ import_react2.default.createElement("label", null, /* @__PURE__ */ import_react2.default.createElement("span", null, t("trigger")), /* @__PURE__ */ import_react2.default.createElement("select", { name: "trigger", value: draft.trigger, onChange: (event) => edit({ trigger: event.target.value }) }, /* @__PURE__ */ import_react2.default.createElement("option", { value: "prefetch" }, t("prefetch")), /* @__PURE__ */ import_react2.default.createElement("option", { value: "intent" }, t("intent")))), /* @__PURE__ */ import_react2.default.createElement(Numeric, { ...numberProps, field: "delayMs", unit: "ms" }), /* @__PURE__ */ import_react2.default.createElement(Numeric, { ...numberProps, field: "timeoutMs", unit: "ms" })), /* @__PURE__ */ import_react2.default.createElement("p", null, t(draft.trigger + "Hint")))), /* @__PURE__ */ import_react2.default.createElement(Usage, { t, stats }), /* @__PURE__ */ import_react2.default.createElement("div", { className: "cqq-dnp-actions" }, /* @__PURE__ */ import_react2.default.createElement("span", { role: failed ? "alert" : "status", className: failed ? "cqq-dnp-error" : "" }, status ? t(status) : dirty ? t("changed") : ""), /* @__PURE__ */ import_react2.default.createElement("button", { type: "button", disabled: busy, onClick: () => edit(defaults) }, t("reset")), /* @__PURE__ */ import_react2.default.createElement("button", { type: "submit", disabled: !dirty || busy || invalid || missing && draft.enabled }, t(status === "saving" ? "saving" : "save"))));
+  ))), !missing && /* @__PURE__ */ import_react2.default.createElement("p", null, activeEffort ? [!draft.model && t("fallback"), t("thinkingCost")].filter(Boolean).join(" ") : !draft.model ? t("followThinking") : !canDisable ? t("defaultThinking") : !choices.length ? t("noEffort") : null)), /* @__PURE__ */ import_react2.default.createElement("section", { className: "cqq-dnp-group" }, /* @__PURE__ */ import_react2.default.createElement("div", { className: "cqq-dnp-grid" }, /* @__PURE__ */ import_react2.default.createElement(Numeric, { ...numberProps, field: "historyTurns" }), /* @__PURE__ */ import_react2.default.createElement(Numeric, { ...numberProps, field: "contextBudget", unit: "tokens" }), /* @__PURE__ */ import_react2.default.createElement(Numeric, { ...numberProps, field: "memoryBudget", unit: "tokens" })), /* @__PURE__ */ import_react2.default.createElement("p", null, t("budgetHint")), /* @__PURE__ */ import_react2.default.createElement("div", { className: "cqq-dnp-grid cqq-dnp-reasoning" }, /* @__PURE__ */ import_react2.default.createElement("label", null, /* @__PURE__ */ import_react2.default.createElement("span", null, t("style")), /* @__PURE__ */ import_react2.default.createElement("select", { name: "style", value: draft.style, onChange: (e) => edit({ style: e.target.value }) }, ["off", "normal", "strong"].map((key) => /* @__PURE__ */ import_react2.default.createElement("option", { key, value: key }, t(key))))), /* @__PURE__ */ import_react2.default.createElement(Numeric, { ...numberProps, field: "styleSamples" })), /* @__PURE__ */ import_react2.default.createElement("p", null, t("styleHint")), /* @__PURE__ */ import_react2.default.createElement("div", { className: "cqq-dnp-grid cqq-dnp-reasoning" }, /* @__PURE__ */ import_react2.default.createElement("label", null, /* @__PURE__ */ import_react2.default.createElement("span", null, t("ranking")), /* @__PURE__ */ import_react2.default.createElement("select", { name: "ranking", value: draft.ranking, onChange: (e) => edit({ ranking: e.target.value }) }, /* @__PURE__ */ import_react2.default.createElement("option", { value: "smart" }, t("smartRank")), /* @__PURE__ */ import_react2.default.createElement("option", { value: "model" }, t("modelRank")))), /* @__PURE__ */ import_react2.default.createElement("label", null, /* @__PURE__ */ import_react2.default.createElement("span", null, t("filter")), /* @__PURE__ */ import_react2.default.createElement("select", { name: "filter", value: draft.filter, onChange: (e) => edit({ filter: e.target.value }) }, /* @__PURE__ */ import_react2.default.createElement("option", { value: "smart" }, t("smartFilter")), /* @__PURE__ */ import_react2.default.createElement("option", { value: "strict" }, t("strictFilter"))))), /* @__PURE__ */ import_react2.default.createElement("label", null, /* @__PURE__ */ import_react2.default.createElement("span", null, t("guidance"), " · ", draft.guidance.length, "/500"), /* @__PURE__ */ import_react2.default.createElement(
+    "textarea",
+    {
+      name: "guidance",
+      rows: 2,
+      value: draft.guidance,
+      maxLength: 500,
+      placeholder: t("guideExample"),
+      onChange: (e) => edit({ guidance: e.target.value })
+    }
+  )), /* @__PURE__ */ import_react2.default.createElement("p", null, t("guideHint"))), /* @__PURE__ */ import_react2.default.createElement("section", { className: "cqq-dnp-group" }, /* @__PURE__ */ import_react2.default.createElement("div", { className: "cqq-dnp-grid" }, /* @__PURE__ */ import_react2.default.createElement("label", null, /* @__PURE__ */ import_react2.default.createElement("span", null, t("trigger")), /* @__PURE__ */ import_react2.default.createElement("select", { name: "trigger", value: draft.trigger, onChange: (event) => edit({ trigger: event.target.value }) }, /* @__PURE__ */ import_react2.default.createElement("option", { value: "prefetch" }, t("prefetch")), /* @__PURE__ */ import_react2.default.createElement("option", { value: "intent" }, t("intent")))), /* @__PURE__ */ import_react2.default.createElement(Numeric, { ...numberProps, field: "delayMs", unit: "ms" }), /* @__PURE__ */ import_react2.default.createElement(Numeric, { ...numberProps, field: "timeoutMs", unit: "ms" })), /* @__PURE__ */ import_react2.default.createElement("p", null, t(draft.trigger + "Hint")))), /* @__PURE__ */ import_react2.default.createElement(Usage, { t, stats }), /* @__PURE__ */ import_react2.default.createElement("div", { className: "cqq-dnp-actions" }, /* @__PURE__ */ import_react2.default.createElement("span", { role: failed ? "alert" : "status", className: failed ? "cqq-dnp-error" : "" }, status ? t(status) : dirty ? t("changed") : ""), /* @__PURE__ */ import_react2.default.createElement("button", { type: "button", disabled: busy, onClick: () => edit({ ...defaults, customProfile: draft.customProfile }) }, t("reset")), /* @__PURE__ */ import_react2.default.createElement("button", { type: "submit", disabled: !dirty || busy || invalid || missing && draft.enabled }, t(status === "saving" ? "saving" : "save"))));
 }
 function registerSettings(ctx, api) {
   ctx.effect(() => ctx.locale.register(NS, { zh, en }), "chuanqq-dsh-next-prompt: settings labels");

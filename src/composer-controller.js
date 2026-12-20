@@ -7,9 +7,13 @@ export function emptyDraft(input) {
     !input.attachmentIds?.length && !input.occurrences?.length && !input.queue?.length
 }
 
-export function suggestionGesture(event, acceptKey = DEFAULTS.acceptKey) {
+export function suggestionGesture(event, acceptKey = DEFAULTS.acceptKey, cycleKeys = DEFAULTS.cycleKeys) {
   if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229 ||
-      event.ctrlKey || event.metaKey || event.shiftKey) return
+      event.metaKey || event.shiftKey) return
+  const cycle = cycleKeys === 'alt' ? event.altKey && !event.ctrlKey : cycleKeys === 'ctrl' && event.ctrlKey && !event.altKey
+  if (cycle && event.key === 'ArrowUp') return 'previous'
+  if (cycle && event.key === 'ArrowDown') return 'next'
+  if (event.ctrlKey) return
   if (!event.altKey && event.key === 'Escape') return 'dismiss'
   if (event.key === 'Tab' && !event.altKey && acceptKey === 'Tab') return 'accept'
   if (event.key === 'ArrowRight' && acceptKey === (event.altKey ? 'Alt+ArrowRight' : 'ArrowRight')) return 'accept'
@@ -17,13 +21,15 @@ export function suggestionGesture(event, acceptKey = DEFAULTS.acceptKey) {
 
 export function createController({ api, sessionId, cache, read, display, inputActions, setGenerating = () => {} }) {
   let running, activeTurn, attempted = false, armed = false, stopped = false
-  let timer, request, offer, text
+  let timer, request, offer
+  let items = [], index = 0
 
-  function remember(value) {
-    text = value
+  function remember(values, selected = 0) {
+    items = values ?? []
+    index = selected
     if (activeTurn == null) return
     cache.delete(sessionId)
-    cache.set(sessionId, { turn: activeTurn, text })
+    cache.set(sessionId, { turn: activeTurn, items, index })
     if (cache.size > 32) cache.delete(cache.keys().next().value)
   }
 
@@ -57,7 +63,7 @@ export function createController({ api, sessionId, cache, read, display, inputAc
     if (running || !settings?.enabled) {
       armed = false
       cache.delete(sessionId)
-      text = undefined
+      items = []
       activeTurn = undefined
       cancel()
       return
@@ -67,7 +73,7 @@ export function createController({ api, sessionId, cache, read, display, inputAc
       activeTurn = view.turn
       attempted = false
       armed = view.eligible
-      text = undefined
+      items = []
       cache.delete(sessionId)
     } else if (view.turn != null && view.turn !== activeTurn) {
       // The outline can arrive after a live completion. A newly mounted
@@ -79,16 +85,19 @@ export function createController({ api, sessionId, cache, read, display, inputAc
       }
       activeTurn = view.turn
       const previous = cache.get(sessionId)
-      text = previous?.turn === activeTurn ? previous.text : undefined
-      if (previous?.turn === activeTurn) attempted = true
+      const cached = previous?.turn === activeTurn
+      items = cached ? previous.items : []
+      index = cached ? previous.index : 0
+      if (cached) attempted = true
     }
     if (!view.eligible || (request && request.revision !== view.revision)) {
       cancel()
       return
     }
+    const text = items[index]
     if (text && view.engaged) {
       if (offer?.editor !== view.editor || offer?.revision !== view.revision || offer?.text !== text) {
-        offer = { editor: view.editor, revision: view.revision, text, codinput: view.codinput }
+        offer = { editor: view.editor, revision: view.revision, text, codinput: view.codinput, index, total: items.length }
         display(offer)
       }
     } else hide()
@@ -131,7 +140,7 @@ export function createController({ api, sessionId, cache, read, display, inputAc
       if (view.running || !view.eligible || pending.revision !== view.revision ||
           (view.turn != null && result.turn !== view.turn)) return
       activeTurn = result.turn
-      remember(result.text)
+      remember(result.candidates ?? (result.text ? [result.text] : []))
     } catch {
       // No further automatic attempts for this turn, including on timeout.
     } finally {
@@ -153,6 +162,12 @@ export function createController({ api, sessionId, cache, read, display, inputAc
     const current = offer
     sync()
     if (current !== offer) return false
+    if (gesture === 'previous' || gesture === 'next') {
+      if (items.length < 2) return false
+      remember(items, (index + (gesture === 'next' ? 1 : -1) + items.length) % items.length)
+      sync()
+      return true
+    }
     if (gesture === 'accept') {
       const span = inputActions.captureInsertion()
       if (span.draftRev !== current.revision || span.start !== 0 || span.end !== 0 ||
@@ -172,7 +187,8 @@ export function createController({ api, sessionId, cache, read, display, inputAc
       // Retire old candidates without asking the newly selected provider.
       cancel()
       cache.delete(sessionId)
-      running = activeTurn = text = undefined
+      running = activeTurn = undefined
+      items = []
       armed = attempted = false
       sync()
     },

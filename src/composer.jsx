@@ -135,9 +135,10 @@ function attach({ card, api, sessionId, inputActions, cache, latest, display, se
   }, options)
   card.addEventListener('compositionend', () => { composing = false; queueMicrotask(sync) }, options)
   card.addEventListener('keydown', event => {
-    const gesture = suggestionGesture(event, api.getSettings()?.acceptKey)
+    const settings = api.getSettings()
+    const gesture = suggestionGesture(event, settings?.acceptKey, settings?.cycleKeys)
     if (!gesture || !fromEditor(event)) return
-    if (gesture === 'accept' && !codinput && !card.querySelector('[data-cqq-dnp-placeholder]')) return
+    if (gesture !== 'dismiss' && !codinput && !card.querySelector('[data-cqq-dnp-placeholder]')) return
     if (controller.act(gesture)) {
       event.preventDefault()
       event.stopPropagation()
@@ -148,7 +149,7 @@ function attach({ card, api, sessionId, inputActions, cache, latest, display, se
   refresh()
   return {
     sync,
-    accept: () => controller.act('accept'),
+    act: controller.act,
     stop() {
       listeners.abort()
       unsubscribe()
@@ -159,13 +160,30 @@ function attach({ card, api, sessionId, inputActions, cache, latest, display, se
   }
 }
 
+function FullText({ offer, t }) {
+  const [expanded, setExpanded] = useState(false)
+  function toggle() {
+    // Retain the preview while crossing the gap above a hover-only composer.
+    if (!expanded) offer.editor.focus({ preventScroll: true })
+    setExpanded(value => !value)
+  }
+  return <>
+    <button type="button" className="cqq-dnp-expand" aria-expanded={expanded} onClick={toggle}>
+      {t(expanded ? 'collapse' : 'expand')}
+    </button>
+    {expanded && <span className="cqq-dnp-detail" key={offer.index}>{offer.text}</span>}
+  </>
+}
+
 function Composer({ ctx, api, cache, sessionId, useSession, useProjection, useInput, inputActions, t }) {
   const anchor = useRef(null)
   const engine = useRef(null)
   const latest = useRef(null)
   const [offer, display] = useState(null)
   const [generating, setGenerating] = useState(false)
-  const shortcut = acceptKeyLabel(useSyncExternalStore(api.subscribe, api.getSettings)?.acceptKey)
+  const settings = useSyncExternalStore(api.subscribe, api.getSettings)
+  const shortcut = acceptKeyLabel(settings?.acceptKey)
+  const cycle = settings?.cycleKeys === 'none' ? '' : settings?.cycleKeys === 'ctrl' ? 'Ctrl' : 'Alt'
   const session = useSession(identity)
   const input = useInput(identity)
   const turn = useProjection('turnOutline', lastTurn)
@@ -197,21 +215,29 @@ function Composer({ ctx, api, cache, sessionId, useSession, useProjection, useIn
       <span aria-hidden="true" className="cqq-dnp-spinner" />
       {t?.('generating') ?? '正在生成提示词…'}
     </span>}
-    {offer && <>
+    {offer && <span className="cqq-dnp-actions-bar" onMouseDown={event => event.preventDefault()}>
+      {offer.total > 1 && <span className="cqq-dnp-cycle">
+        <button type="button" aria-label={t('previous')} title={t('previous') + (cycle ? ' · ' + cycle + ' + ↑' : '')}
+          onClick={() => engine.current?.act('previous')}>‹</button>
+        <span aria-live="polite">{offer.index + 1}/{offer.total}</span>
+        <button type="button" aria-label={t('next')} title={t('next') + (cycle ? ' · ' + cycle + ' + ↓' : '')}
+          onClick={() => engine.current?.act('next')}>›</button>
+      </span>}
+      {offer.text.length > 36 && <FullText offer={offer} t={t} />}
       <button type="button" className="cqq-dnp-accept" title={offer.text}
         aria-label={label + ' · ' + offer.text}
-        onMouseDown={event => event.preventDefault()} onClick={() => engine.current?.accept()}>
+        onClick={() => engine.current?.act('accept')}>
         {label}{shortcut && <kbd>{shortcut}</kbd>}
       </button>
-    </>}
+    </span>}
   </>
 }
 
 export function registerComposer(ctx, api) {
   const cache = new Map()
   ctx.effect(() => ctx.locale.register(locale, {
-    zh: { accept: '采纳', generating: '正在生成提示词…' },
-    en: { accept: 'Accept', generating: 'Generating suggestion…' },
+    zh: { accept: '采纳', generating: '正在生成提示词…', previous: '上一条建议', next: '下一条建议', expand: '全文', collapse: '收起' },
+    en: { accept: 'Accept', generating: 'Generating suggestion…', previous: 'Previous suggestion', next: 'Next suggestion', expand: 'More', collapse: 'Less' },
   }), 'chuanqq-dsh-next-prompt: composer labels')
   ctx.effect(() => api.subscribePrediction(() => cache.clear()), 'chuanqq-dsh-next-prompt: expire cached suggestions')
   function Entry(props) {

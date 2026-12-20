@@ -313,3 +313,40 @@ test('restoring a session shows only its own turn, preference changes retire the
   assert.equal(f.offer(), null)
   assert.equal(f.calls.length, 1)
 })
+
+test('multi-suggestion cycling wraps, survives remount, and inserts only the chosen draft', async t => {
+  const f = fixture(t)
+  f.settle()
+  f.tick()
+  const candidates = ['比较编码方案', '验证兼容性', '列出影响范围']
+  f.calls[0].resolve({ turn: 4, text: candidates[0], candidates })
+  await Promise.resolve()
+  assert.equal(f.offer().total, 3)
+  assert.equal(f.controller.act('previous'), true)
+  assert.equal(f.offer().text, candidates[2])
+  f.controller.act('next')
+  f.controller.act('next')
+  f.change({ eligible: false })
+  assert.equal(f.offer(), null)
+  f.change({ eligible: true })
+  assert.equal(f.offer().index, 1)
+  f.controller.stop()
+  const other = f.mount()
+  f.tick(500)
+  assert.equal(f.calls.length, 1)
+  assert.equal(f.offer().text, candidates[1])
+  assert.equal(other.act('accept'), true)
+  assert.deepEqual(f.edits.map(e => e.text), [candidates[1]])
+  assert.equal(f.offer(), null)
+  assert.equal(other.act('next'), false)
+})
+
+test('cycle keys are optional and avoid modifiers, auto repeat and IME', () => {
+  const event = { key: 'ArrowDown', altKey: true }
+  assert.equal(suggestionGesture(event), 'next')
+  assert.equal(suggestionGesture({ key: 'ArrowUp', ctrlKey: true }, 'none', 'ctrl'), 'previous')
+  assert.equal(suggestionGesture(event, 'Tab', 'none'), undefined)
+  for (const key of ['shiftKey', 'ctrlKey', 'metaKey', 'isComposing', 'repeat', 'defaultPrevented']) {
+    assert.equal(suggestionGesture({ ...event, [key]: true }), undefined)
+  }
+})

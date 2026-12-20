@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { apply, predictionResponse } from '../index.js'
+import { estimateTokens } from '../src/prediction.js'
 import { createEngine } from '../src/engine.js'
 import { DEFAULTS } from '../src/config.js'
 
@@ -58,19 +59,19 @@ test('completed human turn uses one bounded tool-free call and disjoint accounti
   f.turn()
   assert.equal(f.requests.length, 0)
   const [one, two] = await Promise.all([f.ask(), f.ask()])
-  assert.deepEqual(one, { text: '请补上导出 CSV 的回归测试', turn: 1 })
+  assert.deepEqual(one, { text: '请补上导出 CSV 的回归测试', turn: 1, candidates: ['请补上导出 CSV 的回归测试'] })
   assert.deepEqual(two, one)
   assert.deepEqual(await f.ask(), one)
   assert.equal(f.requests.length, 1)
   const [req] = f.requests
   assert.equal(req.model, 'test')
-  assert.equal(req.maxTokens, 64)
-  assert.equal(req.reasoningEffort, 'off')
+  assert.equal(req.maxTokens, 2048)
+  assert.equal(req.reasoningEffort, 'high')
   assert.equal(req.tools, undefined)
   assert.equal(req.messages.length, 1)
   const context = JSON.parse(req.messages[0].content[0].text)
-  assert.deepEqual(context, [{ user: '帮我检查 CSV 导出问题', assistant: '已经定位到编码问题，还缺少回归测试。' }])
-  assert.deepEqual(f.engine.stats, { calls: 1, suggestions: 1, inputTokens: 120, outputTokens: 18, cacheHits: 2, lastOutcome: 'suggestion' })
+  assert.deepEqual(context.turns, [{ user: '帮我检查 CSV 导出问题', assistant: '已经定位到编码问题，还缺少回归测试。' }])
+  assert.deepEqual(f.engine.stats, { calls: 1, suggestions: 1, inputTokens: 120, outputTokens: 18, cacheHits: 2, lastOutcome: 'suggestion', lastTurns: 1, lastCandidates: 1, lastInputEstimate: estimateTokens(req.system) + estimateTokens(req.messages[0].content[0].text) + 24 })
 })
 
 test('disabled, non-human, failed, child and stale turns never dispatch', async () => {
@@ -94,11 +95,12 @@ test('disabled, non-human, failed, child and stale turns never dispatch', async 
   assert.equal(f.requests.length, 0)
 })
 
-function historyFixture({ origin, reason = 'completed', extra = [], route, reply, gate } = {}) {
+function historyFixture({ origin, earlier = false, reason = 'completed', extra = [], route, reply, gate } = {}) {
   const { llm, requests, config } = runtime({ reply, gate })
   const events = [
     { type: 'turn/start', data: { turn: 1 } },
     { type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Old prompt' }] } },
+    ...(earlier ? [{ type: 'assistant/message', data: { turn: 1, message: { content: [{ type: 'text', text: 'Old answer' }] } } }] : []),
     { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
     { type: 'turn/start', data: { turn: 2 } },
     { type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: '检查导出测试' }] } },
@@ -143,10 +145,10 @@ test('restoration requires deliberate intent and a real turn, with one read leas
   assert.equal(f.counts.opens, 0)
   const results = await Promise.all([f.get(), f.get()])
   for (const result of results) assert.ok((await result.json()).text)
-  assert.deepEqual(f.counts, { opens: 1, closes: 1, reads: 2 })
+  assert.deepEqual(f.counts, { opens: 1, closes: 1, reads: 3 })
   assert.equal(f.requests.length, 1)
   assert.equal(f.requests[0].model, 'prior')
-  assert.deepEqual(JSON.parse(f.requests[0].messages[0].content[0].text),
+  assert.deepEqual(JSON.parse(f.requests[0].messages[0].content[0].text).turns,
     [{ user: '检查导出测试', assistant: '编码问题还有待验证' }])
   f.engine.reset()
   assert.equal((await (await f.get()).json()).reason, 'already-attempted')
@@ -205,8 +207,8 @@ test('a disappeared pinned model cannot receive a request, including after a res
   assert.equal(f.requests[1].reasoningEffort, 'low')
 })
 
-test('empty or ambiguous multi-block output is cached without an automatic retry', async () => {
-  for (const reply of ['NONE', ['检查测试覆盖率', '比较两种方案']]) {
+test('empty or invalid multi-block output is cached without an automatic retry', async () => {
+  for (const reply of ['NONE', ['直接发布', '我同意']]) {
     const f = runtime({ reply })
     f.turn()
     assert.equal((await f.ask()).text, null)
@@ -324,4 +326,61 @@ test('host settings validate the selected route, survive reload and remain acces
   assert.deepEqual((await (await call({ op: 'load' })).json()).models, [])
   assert.equal((await save({ enabled: false })).status, 200)
   assert.equal(stored.enabled, false)
+})
+
+test('one streamed call yields multiple suggestions across live turns and clears stale statistics', async () => {
+  const f = runtime({ reply: ['请对比 CSV 编码方案', '如何做回归测试？\n补充 Excel 的兼容性说明', '请直接发布'] })
+  for (let i = 1; i <= 12; i++) f.turn(i)
+  const result = await f.ask(12)
+  assert.equal(result.candidates.length, 3)
+  assert.equal(result.text, result.candidates[0])
+  assert.deepEqual(await f.ask(12), result)
+  assert.equal(f.requests.length, 1)
+  const input = JSON.parse(f.requests[0].messages[0].content[0].text)
+  assert.equal(input.turns.length, 10)
+  assert.equal(input.style.samples, 12)
+  assert.doesNotMatch(JSON.stringify(input), /private|reasoning|image|intermediate|tool catalog/)
+  assert.equal(f.engine.stats.lastCandidates, 3)
+  f.config.provider = 'gone'
+  f.config.model = 'missing'
+  f.llm.listed = false
+  f.turn(13)
+  assert.equal((await f.ask(13)).reason, 'no-route')
+  assert.equal(f.engine.stats.lastCandidates, 0)
+  assert.equal(f.engine.stats.lastTurns, 0)
+})
+
+test('restored conversation keeps valid pairs in chronological order, without runtime payloads', async () => {
+  const f = historyFixture({ earlier: true })
+  await f.get()
+  const input = JSON.parse(f.requests[0].messages[0].content[0].text)
+  assert.deepEqual(input.turns, [
+    { user: 'Old prompt', assistant: 'Old answer' },
+    { user: '检查导出测试', assistant: '编码问题还有待验证' },
+  ])
+  assert.equal(input.style.samples, 2)
+  assert.equal(f.counts.closes, 1)
+  assert.doesNotMatch(JSON.stringify(input), /private/)
+})
+
+test('five full drafts share a single configured generation, including a candidate over 1,024 characters', async () => {
+  const items = [
+    '先对比不同 CSV 编码方案在 Excel 里的表现，讲清楚各自的兼容性取舍。',
+    '如何验证中文文件导出后再导入的效果？给出检查流程和预期结果。',
+    '如果编码没有问题，还有哪些原因会导致乱码？请按排查顺序列出。',
+    '能说明一下当前回归测试的覆盖范围吗？重点标记还没验证的边界情况。',
+    Array.from({ length: 100 }, (_, i) => '请对比第' + i + '组数据的差异，').join('') + '最后给出结论。',
+  ]
+  const f = runtime({
+    reply: JSON.stringify(items),
+    settings: { candidates: 5, maxOutputTokens: 4096, maxChars: 2000, ranking: 'model', style: 'off' },
+  })
+  f.turn()
+  const result = await f.ask()
+  assert.deepEqual(result.candidates, items)
+  assert.deepEqual(await f.ask(), result)
+  assert.equal(f.requests.length, 1)
+  assert.equal(f.requests[0].maxTokens, 4096)
+  assert.match(f.requests[0].system, /偏详细.*给出 5 条.*2000 个字符/s)
+  assert.equal(f.engine.stats.lastCandidates, 5)
 })

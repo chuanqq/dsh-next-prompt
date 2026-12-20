@@ -89,7 +89,7 @@
 .cqq-dnp-settings .cqq-dnp-last-outcome { flex-basis: 100%; }
 .cqq-dnp-settings .cqq-dnp-actions > span { flex: 1 1 96px; }
 
-.cqq-dnp-settings :is(button, select, input) {
+.cqq-dnp-settings :is(button, select, input, textarea) {
   margin: 0;
   border: 1px solid var(--cqq-dnp-line);
   border-radius: var(--dsw-radius-sm, 8px);
@@ -148,6 +148,42 @@
 @media (hover: hover) {
   .cqq-dnp-settings button:enabled:hover { background: var(--dsw-alias-interactive-bg-hover); }
   .cqq-dnp-settings button[type="submit"]:enabled:hover { background: var(--dsw-alias-button-primary-hover, CanvasText); }
+}
+
+.cqq-dnp-settings textarea { width: 100%; resize: vertical; }
+.cqq-dnp-presets, .cqq-dnp-count {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 5px;
+}
+.cqq-dnp-count {
+  width: min(68%, 310px);
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  font-variant-numeric: tabular-nums;
+}
+.cqq-dnp-settings :is(.cqq-dnp-presets, .cqq-dnp-count) button { padding-inline: 4px; }
+.cqq-dnp-settings .cqq-dnp-summary {
+  text-align: center;
+  color: var(--cqq-dnp-ink);
+  font-variant-numeric: tabular-nums;
+}
+.cqq-dnp-settings :is(.cqq-dnp-presets, .cqq-dnp-count) button[aria-pressed="true"] {
+  color: var(--cqq-dnp-accent);
+  border-color: var(--cqq-dnp-accent);
+  background: color-mix(in srgb, var(--cqq-dnp-accent) 9%, transparent);
+  font-weight: 600;
+}
+.cqq-dnp-settings .cqq-dnp-actions {
+  position: sticky;
+  z-index: 1;
+  bottom: 0;
+  box-shadow: 0 24px 0 var(--dsw-alias-bg-layer-2, Canvas);
+  background: var(--dsw-alias-bg-layer-2, Canvas);
+  border-top: 1px solid var(--cqq-dnp-line);
+  padding: 10px 0;
+}
+@container cqq-dnp-settings (max-width: 340px) {
+  .cqq-dnp-presets { grid-template-columns: repeat(2, 1fr); }
 }
 
 @media (pointer: coarse) {

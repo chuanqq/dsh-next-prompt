@@ -1,6 +1,6 @@
 {
   "name": "@supaaa/dsh-next-prompt",
-  "version": "0.1.2",
+  "version": "0.2.1",
   "description": "On-demand next-message suggestions for DeepSeek Harness Web, including reopened conversations.",
   "type": "module",
   "engines": {

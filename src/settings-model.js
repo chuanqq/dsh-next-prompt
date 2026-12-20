@@ -1,4 +1,17 @@
-import { LIMITS } from './config.js'
+import { LIMITS, PRESETS, PROFILE_KEYS } from './config.js'
+
+export function editSettings(draft, patch) {
+  if (patch.preset) {
+    // A preset never changes the provider, interaction preferences or extra guidance.
+    if (patch.preset === 'custom') return { ...draft.customProfile, ...patch }
+    return { ...PRESETS[patch.preset], ...patch }
+  }
+  if (!PROFILE_KEYS.some(key => key in patch && patch[key] !== draft[key])) return patch
+  const edited = { ...draft, ...patch }
+  const customProfile = Object.fromEntries(PROFILE_KEYS.map(k => [k, edited[k]]))
+  const valid = PROFILE_KEYS.every(k => !(k in LIMITS) || validNumber(k, edited[k]))
+  return { ...patch, preset: 'custom', ...(valid ? { customProfile } : {}) }
+}
 
 // Different providers may expose the same model ID. Keep the exact pair in
 // the select value, even when either half contains ':' or '/'.

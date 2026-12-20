@@ -1,6 +1,63 @@
 [data-composer-placeholder] [data-cqq-dnp-placeholder] {
+  display: block;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
   color: color-mix(in srgb, var(--dsw-alias-label-primary, CanvasText) 50%, transparent);
   font-weight: 400;
+}
+.cqq-dnp-actions-bar, .cqq-dnp-cycle {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary, GrayText);
+  font-variant-numeric: tabular-nums;
+}
+.cqq-dnp-cycle button, .cqq-dnp-expand {
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  width: 23px;
+  height: 26px;
+  padding: 0;
+  color: inherit;
+  background: transparent;
+  font: 20px/1 system-ui;
+  border: 0;
+  border-radius: 7px;
+}
+.cqq-dnp-expand {
+  padding: 0 5px;
+  width: auto;
+  font: inherit;
+}
+.cqq-dnp-cycle button:hover, .cqq-dnp-expand:hover, .cqq-dnp-expand[aria-expanded="true"] {
+  background: color-mix(in srgb, currentColor 9%, transparent);
+  color: var(--dsw-alias-state-business-primary, Highlight);
+}
+.cqq-dnp-detail {
+  /* Anchor to the composer card, above the draft, even when its tools wrap. */
+  position: absolute;
+  bottom: calc(100% + 8px);
+  right: 0;
+  box-sizing: border-box;
+  width: 100%;
+  max-height: min(40vh, 300px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  text-align: start;
+  padding: 12px 16px;
+  background: var(--dsw-alias-bg-layer-2, Canvas);
+  color: var(--dsw-alias-label-primary, CanvasText);
+  border: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+  border-radius: 16px;
+  box-shadow: 0 3px 18px #0001;
+  white-space: normal;
+  font: 13px/1.6 system-ui;
+  overflow-wrap: anywhere;
+  z-index: 10;
 }
 .cqq-dnp-generating {
   display: inline-flex;

@@ -1,4 +1,4 @@
-import { buildPrediction, cleanPrediction } from './prediction.js'
+import { buildPrediction, rankCandidates, retainedPair } from './prediction.js'
 
 // Browser requests carry only identifiers. Live and restored turns use the
 // same human-source and final-text filters.
@@ -26,9 +26,13 @@ function empty(turn, reason) {
   return { text: null, turn, reason }
 }
 
+function historyDepth(settings) {
+  return Math.max(settings.historyTurns, settings.style === 'off' ? 0 : settings.styleSamples)
+}
+
 function newTurn(sessionId, turn) {
   return {
-    sessionId, turn, user: '', assistant: '', ready: false,
+    sessionId, turn, user: '', assistant: '', ready: false, history: [],
     controller: new AbortController(), readers: 0, listeners: new Set(),
   }
 }
@@ -49,18 +53,19 @@ function supported(header) {
   return header.origin !== 'subagent' && header.origin !== 'side'
 }
 
-// Only on explicit interaction. Read the newest complete exchange from
-// a bounded, read-only snapshot. Never wake an agent or use an older success
-// when the latest turn failed, was interrupted, or is still running.
-async function restoreLatest(query, state, signal) {
+// Work backwards in a read-only snapshot. Only keep user text and the final
+// reply, never tool payloads, previous branches or interrupted work.
+async function readConversation(query, state, settings, signal) {
   const snapshot = await query.observeSession(state.sessionId, { projectionMode: 'none', signal })
   try {
     if (!supported(snapshot.header) || snapshot.header.id !== state.sessionId) return false
     const end = snapshot.cursor + 1
-    const lower = Math.max(0, snapshot.inheritedEventCount, end - 1024)
-    const messages = []
-    let complete = false
-    for (let to = end; to > lower;) {
+    const floor = snapshot.inheritedEventCount
+    const lower = Math.max(floor, end - 4096)
+    const depth = historyDepth(settings)
+    const rows = []
+    let pair, route
+    outer: for (let to = end; to > lower;) {
       const from = Math.max(lower, to - 64)
       signal.throwIfAborted()
       const page = await snapshot.data.readEvents(from, to)
@@ -69,40 +74,78 @@ async function restoreLatest(query, state, signal) {
         const event = page[index]
         const { type, data } = event
         if (type === 'turn/end') {
-          if (complete || data.turn !== state.turn || data.reason.kind !== 'completed') return false
-          complete = true
+          if (pair || (!rows.length && (data.turn !== state.turn || data.reason.kind !== 'completed'))) return false
+          pair = { turn: data.turn, user: '', assistant: '', skip: data.reason.kind !== 'completed' }
         } else if (type === 'turn/start') {
-          if (!complete || data.turn !== state.turn) return false
-          for (const message of messages.reverse()) if (!appendMessage(state, message)) return false
-          state.route ??= snapshot.data.getState('requestContext')?.value
-          return !!(state.user && state.assistant)
-        } else if (type === 'request/context' && complete) {
-          state.route ??= data
+          if (pair?.turn !== data.turn) return false
+          if (!pair.skip && pair.user && pair.assistant) {
+            rows.push(pair)
+            if (rows.length >= depth || pair.turn === 1) break outer
+          } else if (!rows.length) return false
+          pair = undefined
+        } else if (type === 'request/context') {
+          route ??= data
         } else if (type === 'assistant/message' || (type === 'user/message' && data.source.kind === 'user')) {
-          if (!complete) return false
-          messages.push(event)
+          if (!pair) return false
+          if (pair.skip) continue
+          if (type === 'user/message') {
+            const value = plainText(data.content)
+            if (value === null || pair.user.length + value.length > MAX_MESSAGE) pair.skip = true
+            else if (value) pair.user = pair.user ? value + '\n' + pair.user : value
+          } else if (!pair.seenAssistant) {
+            pair.seenAssistant = true
+            if (!appendMessage(pair, event)) pair.skip = true
+          }
         }
       }
       to = from
     }
-    return false
+    if (!rows.length) return false
+    const [latest, ...previous] = rows
+    if (state.restoring) {
+      state.user = latest.user
+      state.assistant = latest.assistant
+      state.route = route ?? snapshot.data.getState('requestContext')?.value
+    }
+    state.history = previous.reverse().map(retainedPair).filter(Boolean)
+    if (rows.at(-1).turn === 1) {
+      state.goal = state.history[0]?.user
+    } else if (settings.memoryBudget && !state.goal) {
+      // A distant original goal is background only. Look inside the first
+      // own turn, without copying a fork's inherited messages.
+      const head = await snapshot.data.readEvents(floor, Math.min(end, floor + 64))
+      signal.throwIfAborted()
+      let goal
+      for (const event of head) {
+        if (event.type === 'turn/end') {
+          if (event.data.reason.kind === 'completed') state.goal = goal
+          break
+        }
+        if (event.type === 'user/message' && event.data.source.kind === 'user') {
+          goal ??= plainText(event.data.content)
+        }
+      }
+    }
+    return true
   } finally {
     snapshot[Symbol.dispose]()
   }
 }
 
 async function generate(llm, state, settings, stats, signal) {
-  const { turn, sessionId, user, assistant, previous } = state
+  const { turn, sessionId, user, assistant, history, goal } = state
   const route = settings.provider ? settings : state.route
   if (!route?.provider || !route.model) return empty(turn, 'no-route')
   const { provider, model } = route
-  const context = { user, assistant, previous, maxChars: settings.maxChars }
-  const prompt = buildPrediction({ ...context, contextBudget: settings.contextBudget })
+  const context = { ...settings, user, assistant, history, goal }
+  const prompt = buildPrediction(context)
   if (!prompt) return empty(turn, 'no-context')
   // DSH also permits requests to unlisted model IDs. A pinned selection is
   // only valid while the provider still advertises it in the DSH catalog.
   if (settings.provider && !await llm.isModelInCatalog(provider, model)) return empty(turn, 'no-route')
   signal.throwIfAborted()
+  state.inputEstimate = prompt.estimatedTokens
+  state.turnCount = prompt.turnCount
   const call = await llm.prepareCall(
     { provider, model, maxTokens: settings.maxOutputTokens }, signal,
     (controls, info) => {
@@ -139,10 +182,10 @@ async function generate(llm, state, settings, stats, signal) {
   }
   signal.throwIfAborted()
   if (finish !== 'stop') return empty(turn, finish === 'max-tokens' ? 'truncated' : 'incomplete')
-  const text = cleanPrediction(Array.from(answer.values()).join('\n'), context)
-  if (!text) return empty(turn, 'no-suggestion')
+  const candidates = rankCandidates(Array.from(answer.values()).join('\n'), context, prompt)
+  if (!candidates.length) return empty(turn, 'no-suggestion')
   stats.suggestions++
-  return { turn, text }
+  return { turn, text: candidates[0], candidates }
 }
 
 // The shared call lives for one turn, including empty results and failures.
@@ -191,9 +234,13 @@ export function createEngine(llm, getSettings, sessionQuery) {
     const { id } = session
     const state = turns.get(id)
     if (type === 'turn/start') {
-      const previous = state?.ready && !state.restoring ? { user: state.user, assistant: state.assistant } : undefined
+      const prior = state?.ready && !state.restoring ? retainedPair(state) : null
+      const settings = getSettings()
+      const depth = historyDepth(settings)
+      const history = prior && depth > 1 ? [...state.history, prior].slice(1 - depth) : []
+      const goal = settings.memoryBudget ? state?.goal || (state?.turn === 1 ? prior?.user : undefined) : undefined
       forget(id)
-      turns.set(id, { ...newTurn(id, data.turn), previous })
+      turns.set(id, { ...newTurn(id, data.turn), history, goal })
       return
     }
     if (!state || state.ready || state.restoring) return
@@ -230,9 +277,17 @@ export function createEngine(llm, getSettings, sessionQuery) {
           resolve(empty(state.turn, timeout.aborted ? 'timeout' : 'cancelled')), { once: true })
       })
       const run = async () => {
-        if (state.restoring) {
-          state.ready = await restoreLatest(sessionQuery, state, combined)
-          if (!state.ready) return empty(state.turn, 'unavailable')
+        const depth = historyDepth(settings)
+        const missing = state.history.length + 1 < Math.min(state.turn, depth)
+        if (sessionQuery && (state.restoring || missing || (settings.memoryBudget && state.turn > 1 && !state.goal))) {
+          try {
+            if (!await readConversation(sessionQuery, state, settings, combined)) return empty(state.turn, 'unavailable')
+            state.ready = true
+          } catch {
+            combined.throwIfAborted()
+            if (state.restoring) return empty(state.turn, 'unavailable')
+            // If history is temporarily inaccessible, live input remains usable.
+          }
         }
         combined.throwIfAborted()
         return generate(llm, state, settings, stats, combined)
@@ -249,11 +304,15 @@ export function createEngine(llm, getSettings, sessionQuery) {
       const outcome = Promise.race([run(), cancelled]).catch(() => empty(state.turn, 'provider-error'))
       state.result = outcome.then(result => {
         stats.lastOutcome = result.reason ?? 'suggestion'
+        stats.lastCandidates = result.candidates?.length ?? 0
+        stats.lastTurns = state.turnCount ?? 0
+        stats.lastInputEstimate = state.inputEstimate ?? 0
         state.done = true
         state.listeners.clear()
         if (state.restoring && turns.get(sessionId) === state) {
           // Keep only the result of a cold read. Do not retain old transcripts.
-          state.user = state.assistant = ''
+          state.user = state.assistant = state.goal = ''
+          state.history = []
           if (!state.ready || !state.started) turns.delete(sessionId)
         }
         return result

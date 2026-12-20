@@ -1,22 +1,55 @@
 import { z } from 'zod'
-import { ACCEPT_KEYS, API_PATH, DEFAULTS, LIMITS, predictionSettingsChanged } from './src/config.js'
+import { ACCEPT_KEYS, API_PATH, DEFAULTS, LENGTH_PREFERENCES, LIMITS, PRESETS, PROFILE_KEYS, predictionSettingsChanged } from './src/config.js'
 import { createEngine } from './src/engine.js'
 
 export const name = 'chuanqq-dsh-next-prompt'
 export const inject = ['connection', 'llm', 'modelController', 'storageDomain', 'sessionQuery']
 
 const routePart = z.string().max(512).regex(/^[^\x00-\x1f\x7f]*$/)
-const settingsSchema = z.strictObject({
+const numbers = Object.fromEntries(Object.entries(LIMITS).map(([key, [min, max]]) =>
+  [key, z.int().min(min).max(max)]))
+const qualityFields = {
+  thinking: z.boolean(),
+  effort: z.string().min(1).max(100),
+  ...numbers,
+  style: z.enum(['off', 'normal', 'strong']),
+  ranking: z.enum(['smart', 'model']),
+  filter: z.enum(['smart', 'strict']),
+}
+const profile = z.strictObject(Object.fromEntries(PROFILE_KEYS.map(key => [key, qualityFields[key]])))
+const previousCaps = { economy: 80, balanced: 200, quality: 400 }
+
+// The storage domain also reads 0.1.x records. Preserve their model and budgets
+// as custom values until a preset is explicitly applied.
+export const settingsSchema = z.strictObject({
+  ...qualityFields,
+  preset: z.enum([...Object.keys(PRESETS), 'custom']).default('custom'),
+  customProfile: profile.nullable().default(null),
+  historyTurns: numbers.historyTurns.default(2),
+  memoryBudget: numbers.memoryBudget.default(240),
+  candidates: numbers.candidates.default(1),
+  styleSamples: numbers.styleSamples.default(5),
+  style: qualityFields.style.default('off'),
+  ranking: qualityFields.ranking.default('smart'),
+  filter: qualityFields.filter.default('smart'),
+  lengthPreference: z.enum(LENGTH_PREFERENCES).optional(),
+  guidance: z.string().trim().max(500).default(''),
+  cycleKeys: z.enum(['alt', 'ctrl', 'none']).default('alt'),
   enabled: z.boolean(),
   acceptKey: z.enum(ACCEPT_KEYS).default(DEFAULTS.acceptKey),
   provider: routePart,
   model: routePart,
-  thinking: z.boolean(),
-  effort: z.string().min(1).max(100),
   trigger: z.enum(['prefetch', 'intent']),
-  ...Object.fromEntries(Object.entries(LIMITS).map(([key, [min, max]]) =>
-    [key, z.int().min(min).max(max)])),
-}).refine(s => Boolean(s.provider) === Boolean(s.model))
+}).refine(s => Boolean(s.provider) === Boolean(s.model)).transform(s => {
+  // Upgrade only unmodified 0.2.0 presets. Never replace a saved custom profile.
+  const preset = PRESETS[s.preset]
+  if (s.lengthPreference === undefined && preset && s.maxChars === previousCaps[s.preset] &&
+      PROFILE_KEYS.every(k => k === 'maxChars' || s[k] === preset[k])) s.maxChars = preset.maxChars
+  s.lengthPreference ??= DEFAULTS.lengthPreference
+  if (s.preset !== 'custom' && PROFILE_KEYS.some(k => s[k] !== PRESETS[s.preset][k])) s.preset = 'custom'
+  if (s.preset === 'custom') s.customProfile = Object.fromEntries(PROFILE_KEYS.map(k => [k, s[k]]))
+  return s
+})
 
 const operation = z.discriminatedUnion('op', [
   z.strictObject({ op: z.literal('read') }),
