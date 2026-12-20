@@ -1,4 +1,4 @@
-window.__ModuleLoader__.load({ id: "@chuanqq/dsh-next-prompt", factory(require) { const module = { exports: {} };
+window.__ModuleLoader__.load({ id: "@supaaa/dsh-next-prompt", factory(require) { const module = { exports: {} };
 var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
@@ -662,7 +662,7 @@ var settings_default = `.cqq-dnp-settings {
 `;
 
 // src/settings.jsx
-var PACKAGE = "@chuanqq/dsh-next-prompt";
+var PACKAGE = "@supaaa/dsh-next-prompt";
 var NS = PACKAGE + ".settings";
 var zh = {
   title: "下一句预测",

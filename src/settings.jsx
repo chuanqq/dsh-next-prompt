@@ -3,7 +3,7 @@ import { ACCEPT_KEYS, acceptKeyLabel, LIMITS } from './config.js'
 import { capabilities, chooseRoute, routeId, validNumber } from './settings-model.js'
 import css from './settings.css'
 
-const PACKAGE = '@chuanqq/dsh-next-prompt'
+const PACKAGE = '@supaaa/dsh-next-prompt'
 const NS = PACKAGE + '.settings'
 const zh = {
   title: '下一句预测', enabled: '启用下一句预测',

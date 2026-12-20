@@ -1,5 +1,5 @@
 {
-  "name": "@chuanqq/dsh-next-prompt",
+  "name": "@supaaa/dsh-next-prompt",
   "version": "0.1.2",
   "description": "On-demand next-message suggestions for DeepSeek Harness Web, including reopened conversations.",
   "type": "module",
@@ -74,6 +74,7 @@
     "composer"
   ],
   "publishConfig": {
+    "registry": "https://registry.npmjs.org/",
     "access": "public"
   }
 }

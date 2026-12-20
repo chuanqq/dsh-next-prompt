@@ -12,13 +12,13 @@
 
 ## 安装
 
-在 DSH Web 的「插件 → 添加插件」中输入 `github:chuanqq/dsh-next-prompt`，安装后启用并刷新页面。也可使用命令行安装。
+在 DSH Web 的「插件 → 添加插件」中输入 [`@supaaa/dsh-next-prompt`](https://www.npmjs.com/package/@supaaa/dsh-next-prompt)，安装后启用并刷新页面。也可使用命令行安装。
 
 ```sh
-dsh plugin --profile web add github:chuanqq/dsh-next-prompt
+dsh plugin --profile web add @supaaa/dsh-next-prompt
 ```
 
-如果页面提示需要重启，请重启 DSH Web。
+指定版本时，在包名末尾加上 `@0.1.2`。也可从源码仓库安装，使用 `github:chuanqq/dsh-next-prompt`。任选一种方式即可。如果页面提示需要重启，请重启 DSH Web。
 
 ## 什么时候触发
 
@@ -66,5 +66,5 @@ dsh plugin --profile web add github:chuanqq/dsh-next-prompt
 在插件管理器中卸载，或运行以下命令。
 
 ```sh
-dsh plugin --profile web remove @chuanqq/dsh-next-prompt
+dsh plugin --profile web remove @supaaa/dsh-next-prompt
 ```

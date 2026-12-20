@@ -9,6 +9,6 @@ await build({
   external: ['react'],
   loader: { '.css': 'text' },
   charset: 'utf8',
-  banner: { js: 'window.__ModuleLoader__.load({ id: "@chuanqq/dsh-next-prompt", factory(require) { const module = { exports: {} };' },
+  banner: { js: 'window.__ModuleLoader__.load({ id: "@supaaa/dsh-next-prompt", factory(require) { const module = { exports: {} };' },
   footer: { js: 'return module.exports; } });' },
 })

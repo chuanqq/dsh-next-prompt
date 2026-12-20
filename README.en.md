@@ -10,13 +10,13 @@ A [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) Web plugin
 
 ## Install
 
-Enter `github:chuanqq/dsh-next-prompt` in the plugin manager, or use the CLI.
+Enter [`@supaaa/dsh-next-prompt`](https://www.npmjs.com/package/@supaaa/dsh-next-prompt) in the plugin manager, or use the CLI.
 
 ```sh
-dsh plugin --profile web add github:chuanqq/dsh-next-prompt
+dsh plugin --profile web add @supaaa/dsh-next-prompt
 ```
 
-Enable the plugin and refresh the page. Restart the host if prompted.
+Append `@0.1.2` to the package name to pin that version. To install from GitHub instead, use `github:chuanqq/dsh-next-prompt`. Choose one source, enable the plugin and refresh the page. Restart the host if prompted.
 
 ## Usage and cost
 
@@ -32,5 +32,5 @@ Open **Settings → Next Prompt**. Each prediction can incur an extra model char
 Remove the plugin in the plugin manager or run the following command.
 
 ```sh
-dsh plugin --profile web remove @chuanqq/dsh-next-prompt
+dsh plugin --profile web remove @supaaa/dsh-next-prompt
 ```
