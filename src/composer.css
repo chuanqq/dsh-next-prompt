@@ -1,0 +1,57 @@
+[data-composer-placeholder] [data-cqq-dnp-placeholder] {
+  color: color-mix(in srgb, var(--dsw-alias-label-primary, CanvasText) 50%, transparent);
+  font-weight: 400;
+}
+.cqq-dnp-generating {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 26px;
+  color: var(--dsw-alias-label-secondary, GrayText);
+  font-size: 12px;
+  white-space: nowrap;
+  pointer-events: none;
+  user-select: none;
+}
+.cqq-dnp-spinner {
+  width: 11px;
+  height: 11px;
+  border: 1.5px solid color-mix(in srgb, currentColor 22%, transparent);
+  border-top-color: currentColor;
+  border-radius: 50%;
+  animation: cqq-dnp-spin .9s linear infinite;
+}
+@keyframes cqq-dnp-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .cqq-dnp-spinner { animation: none; }
+}
+.cqq-dnp-accept {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 0 7px;
+  min-height: 26px;
+  border: 1px solid var(--dsw-alias-border-l2, color-mix(in srgb, currentColor 14%, transparent));
+  border-radius: 8px;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary, inherit);
+}
+.cqq-dnp-accept:hover, .cqq-dnp-accept:focus-visible {
+  color: var(--dsw-alias-state-business-primary, inherit);
+  background: color-mix(in srgb, currentColor 7%, transparent);
+}
+.cqq-dnp-accept kbd {
+  font: inherit;
+  font-size: 11px;
+  color: var(--dsw-alias-label-tertiary, inherit);
+}
+@media (pointer: coarse), (max-width: 550px) {
+  .cqq-dnp-accept kbd { display: none; }
+}

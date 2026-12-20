@@ -1,0 +1,4 @@
+- insert:
+    - id: chuanqq-dsh-next-prompt
+      name: '@chuanqq/dsh-next-prompt'
+      config: {}

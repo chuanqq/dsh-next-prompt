@@ -1,0 +1,79 @@
+{
+  "name": "@chuanqq/dsh-next-prompt",
+  "version": "0.1.1",
+  "description": "On-demand next-message suggestions for DeepSeek Harness Web, including reopened conversations.",
+  "type": "module",
+  "engines": {
+    "node": "^24.22.3 || >=26.13.1",
+    "dsh": ">=0.3.0-rc.2 <0.4.0-0"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./icon": "./icon.svg",
+    "./locale/*.json": "./locale/*.json",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "icon.svg",
+    "locale/*.json",
+    "cordis.patch.yml",
+    "src",
+    "scripts/build.js",
+    "tests/*.test.js",
+    "README.md",
+    "README.en.md",
+    "screenshots.json",
+    "assets",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "node scripts/build.js",
+    "test": "node --test tests/*.test.js",
+    "check": "npm run build && npm test"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-slots",
+        "@deepseek-ai/dsh-client-ui-session",
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-plugin-manager",
+        "@deepseek-ai/dsh-client-ui-settings"
+      ]
+    }
+  },
+  "dependencies": {
+    "zod": "4.6.6"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  },
+  "author": "chuanqq",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/chuanqq/dsh-next-prompt.git"
+  },
+  "homepage": "https://github.com/chuanqq/dsh-next-prompt#readme",
+  "bugs": {
+    "url": "https://github.com/chuanqq/dsh-next-prompt/issues"
+  },
+  "keywords": [
+    "dsh-plugin",
+    "deepseek-harness",
+    "next-prompt",
+    "prompt-suggestions",
+    "composer"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Next Prompt",
+    "description": "Suggest an editable follow-up on demand, even in reopened chats. Choose a model, reasoning effort and token budget. Predictions consume additional model usage."
+  }
+}
